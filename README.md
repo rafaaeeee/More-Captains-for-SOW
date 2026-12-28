@@ -1,6 +1,10 @@
 ![More Captains for SOW](assets/More_Captains_for_SOW_Banner_1300x372.png)
 
-# More Captains for SOW — Boss Captains Unified (`v76 + v0.10.10 Release`)
+# More Captains for SoW — Balrog & All Nazgûl (6 Playable Bosses)
+
+*Boss Captains Unified (`v76 + CaptainForms.dll v0.10.10 Release`)*
+
+![More Captains for SoW Thumbnail](assets/More_Captains_for_SOW_Thumbnail_1920x1080.png)
 
 Source code, GameDB build scripts, verification suite, and optional Windows installer scripts for **More Captains for SOW (Boss Captains Unified)** — a mod for *Middle-earth: Shadow of War* (Steam v1.21) that turns allied Orc Captains into **6 playable Boss Captains**:
 
@@ -31,7 +35,7 @@ This plugin **requires [ReaperAnon's Middle-Earth Mod Loader](https://github.com
 | `scripts/` | Python GameDB build, audit, guard, and static verification scripts (`build_boss_captains.py`, `lab_verify_boss_captains.py`, `blindagem_guard.py`, `frozen_bosses_hashes.json`). |
 | `installer/` | Optional transparent `Install.bat`, `Uninstall.bat`, and bilingual `README.txt` (excluded from the clean Nexus upload ZIP to avoid automated `.bat` quarantine flags). |
 | `config/` | Default `CaptainForms.ini`. |
-| `assets/` | Project banners (`1300×372` PNG). |
+| `assets/` | Project banner (`1300×372` PNG) and thumbnail (`1920×1080` PNG). |
 
 ---
 
