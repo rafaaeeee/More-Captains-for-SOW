@@ -1,0 +1,32 @@
+# Visual Studio / Build artifacts
+x64/
+Win32/
+Debug/
+Release/
+build_*/
+.vs/
+*.obj
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.iobj
+*.ipdb
+*.tlog
+*.lastbuildstate
+*.user
+*.suo
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Game files / Mod Loader proxy (NEVER commit)
+bink2w64.dll
+bink2w64_.dll
+ShadowOfWar.exe
+*.arch06
+*.bak_*
+*.tmp
