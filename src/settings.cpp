@@ -24,16 +24,23 @@ namespace
 	};
 	constexpr int kDefaultHotkeyIndex = 3; // F8
 	constexpr bool kDefaultAutoTeleport = true;
+	constexpr bool kDefaultLeashHumans = true;
+	constexpr bool kDefaultLeashBalrog = true;
 	constexpr int kDefaultAutoTeleportDistM = 28;
 	constexpr bool kDefaultForceSiegeLeash = false;
 	constexpr bool kDefaultMuteAllBossVoices = false;
-	constexpr const char* kMuteVoiceKeys[6] = {
+	constexpr const char* kMuteVoiceKeys[11] = {
 		"MuteVoiceBalrog",
 		"MuteVoiceWitchKing",
 		"MuteVoiceIsildur",
 		"MuteVoiceSisters",
 		"MuteVoiceSuladan",
 		"MuteVoiceHelm",
+		"MuteVoiceSauronWar",
+		"MuteVoiceAnnatar",
+		"MuteVoiceBaranor",
+		"MuteVoiceIdril",
+		"MuteVoiceCastamir",
 	};
 
 	std::string GetIniPath()
@@ -57,10 +64,12 @@ namespace
 
 int Settings::hotkeyIndex = kDefaultHotkeyIndex;
 bool Settings::autoTeleportEnabled = kDefaultAutoTeleport;
+bool Settings::leashHumans = kDefaultLeashHumans;
+bool Settings::leashBalrog = kDefaultLeashBalrog;
 int Settings::autoTeleportMaxDistMeters = kDefaultAutoTeleportDistM;
 bool Settings::forceSiegeLeash = kDefaultForceSiegeLeash;
 bool Settings::muteAllBossVoices = kDefaultMuteAllBossVoices;
-bool Settings::muteBossVoice[6] = { false, false, false, false, false, false };
+bool Settings::muteBossVoice[11] = { false, false, false, false, false, false, false, false, false, false, false };
 
 int Settings::GetHotkeyVK()
 {
@@ -83,6 +92,12 @@ void Settings::ReadSettings()
 	const int tpEn = GetPrivateProfileIntA("CaptainForms", "AutoTeleportEnabled", kDefaultAutoTeleport ? 1 : 0, ini.c_str());
 	autoTeleportEnabled = (tpEn != 0);
 
+	const int lHum = GetPrivateProfileIntA("CaptainForms", "LeashHumans", kDefaultLeashHumans ? 1 : 0, ini.c_str());
+	leashHumans = (lHum != 0);
+
+	const int lBal = GetPrivateProfileIntA("CaptainForms", "LeashBalrog", kDefaultLeashBalrog ? 1 : 0, ini.c_str());
+	leashBalrog = (lBal != 0);
+
 	const int tpDist = GetPrivateProfileIntA("CaptainForms", "AutoTeleportMaxDistM", kDefaultAutoTeleportDistM, ini.c_str());
 	autoTeleportMaxDistMeters = (tpDist >= 15 && tpDist <= 40) ? tpDist : kDefaultAutoTeleportDistM;
 
@@ -92,7 +107,7 @@ void Settings::ReadSettings()
 	const int muteAll = GetPrivateProfileIntA("CaptainForms", "MuteAllBossVoices", kDefaultMuteAllBossVoices ? 1 : 0, ini.c_str());
 	muteAllBossVoices = (muteAll != 0);
 
-	for (int i = 0; i < 6; ++i)
+	for (int i = 0; i < 11; ++i)
 		muteBossVoice[i] = (GetPrivateProfileIntA("CaptainForms", kMuteVoiceKeys[i], 0, ini.c_str()) != 0);
 }
 
@@ -100,10 +115,12 @@ void Settings::SetDefaultSettings()
 {
 	hotkeyIndex = kDefaultHotkeyIndex;
 	autoTeleportEnabled = kDefaultAutoTeleport;
+	leashHumans = kDefaultLeashHumans;
+	leashBalrog = kDefaultLeashBalrog;
 	autoTeleportMaxDistMeters = kDefaultAutoTeleportDistM;
 	forceSiegeLeash = kDefaultForceSiegeLeash;
 	muteAllBossVoices = kDefaultMuteAllBossVoices;
-	for (int i = 0; i < 6; ++i)
+	for (int i = 0; i < 11; ++i)
 		muteBossVoice[i] = false;
 }
 
@@ -117,6 +134,12 @@ void Settings::SaveSettings()
 	std::snprintf(buf, sizeof(buf), "%d", autoTeleportEnabled ? 1 : 0);
 	WritePrivateProfileStringA("CaptainForms", "AutoTeleportEnabled", buf, ini.c_str());
 
+	std::snprintf(buf, sizeof(buf), "%d", leashHumans ? 1 : 0);
+	WritePrivateProfileStringA("CaptainForms", "LeashHumans", buf, ini.c_str());
+
+	std::snprintf(buf, sizeof(buf), "%d", leashBalrog ? 1 : 0);
+	WritePrivateProfileStringA("CaptainForms", "LeashBalrog", buf, ini.c_str());
+
 	std::snprintf(buf, sizeof(buf), "%d", autoTeleportMaxDistMeters);
 	WritePrivateProfileStringA("CaptainForms", "AutoTeleportMaxDistM", buf, ini.c_str());
 
@@ -126,7 +149,7 @@ void Settings::SaveSettings()
 	std::snprintf(buf, sizeof(buf), "%d", muteAllBossVoices ? 1 : 0);
 	WritePrivateProfileStringA("CaptainForms", "MuteAllBossVoices", buf, ini.c_str());
 
-	for (int i = 0; i < 6; ++i)
+	for (int i = 0; i < 11; ++i)
 	{
 		std::snprintf(buf, sizeof(buf), "%d", muteBossVoice[i] ? 1 : 0);
 		WritePrivateProfileStringA("CaptainForms", kMuteVoiceKeys[i], buf, ini.c_str());

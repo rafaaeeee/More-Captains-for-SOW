@@ -12,11 +12,13 @@ sys.path.insert(0, r"C:\Users\Rafael\Desktop\Codigo_Fonte_Mod_Decapitacoes\anix_
 import ltar_extract
 
 sys.path.insert(0, r"C:\Users\Rafael\.gemini\config\skills\shadow-of-war-modding\references\lordmonstey\sow-weapon-modding-guide\tools")
+import archive_read
 import gadb_read
 
 SCHEMA = Path(r"C:\Users\Rafael\.gemini\config\skills\shadow-of-war-modding\references\lordmonstey\sow-weapon-modding-guide\schema\field_names.json")
 PROJECT_ROOT = Path(r"C:\Users\Rafael\Desktop\Projetos Pendentes\WitchKing_Captain_Mod")
-BUILD_ROOT = PROJECT_ROOT / "build_v76_final"
+BUILD_ROOT = PROJECT_ROOT / "build_v113_final"
+OODLE_DLL = Path(r"D:\SteamLibrary\steamapps\common\ShadowOfWar\x64\oo2core_5_win64.dll")
 LOCK_JSON = Path(__file__).with_name("frozen_bosses_hashes.json")
 V31_BACKUP_ARCH = PROJECT_ROOT / "BACKUP_ULTIMATE_4_BOSSES_AGGRO_v31_v080_2026-12-21" / "BossCaptains_Unified.arch06"
 
@@ -26,7 +28,7 @@ V21_BACKUP_DIR = PROJECT_ROOT / "BACKUP_ULTIMATE_3_BOSSES_BALROG_WK_ISILDUR_v21_
 V21_ARCH = V21_BACKUP_DIR / "BossCaptains_Unified.arch06"
 UNIFIED_ARCH = BUILD_ROOT / "BossCaptains_Unified.arch06"
 UNIFIED_DB = BUILD_ROOT / "unified" / "database" / "game" / "game.gamedb"
-DLL_PATH = PROJECT_ROOT / "build_v0_10_10_release" / "CaptainForms.dll"
+DLL_PATH = PROJECT_ROOT / "build_v0_14_20" / "CaptainForms.dll"
 V47_IDX = Path(r"C:\Users\Rafael\.gemini\antigravity\scratch\balrog-mod\cache\sow_index_v4_7.sqlite")
 
 GAME_EXE = Path(r"D:\SteamLibrary\steamapps\common\ShadowOfWar\x64\ShadowOfWar.exe")
@@ -35,16 +37,46 @@ EXPECTED_BINK_SHA = "AAD0DC3E380C4D2D46C7F419070865251EA712DCFF485232507823B23E0
 
 
 def verify_ltar(arch_path: Path, db_path: Path, label: str) -> bytes:
-    fh, mm, entries = ltar_extract.read_ltar_entries(str(arch_path))
-    assert len(entries) == 1 and entries[0]["name"] == "game.gamedb", f"{label}: unexpected LTAR entries"
-    extracted = ltar_extract.extract_entry(mm, entries[0])
-    mm.close()
-    fh.close()
+    assert OODLE_DLL.is_file(), f"Missing local Oodle 5 DLL: {OODLE_DLL}"
+    ar = archive_read.Monstey_Archive(str(arch_path))
+    assert len(ar.entries) == 1 and ar.entries[0].path.casefold() == "database/game/game.gamedb", (
+        f"{label}: unexpected LTAR entries: {ar.entries}"
+    )
+    entry = ar.entries[0]
+    assert entry.version == 4 if hasattr(entry, "version") else ar.version == 4
+    assert entry.flags == 9, f"{label}: unexpected entry flags={entry.flags}"
+    assert entry.stored_size < entry.size, (
+        f"{label}: expected Oodle compressed payload (stored={entry.stored_size} < size={entry.size})"
+    )
+    oodle = archive_read.Monstey_Oodle(str(OODLE_DLL))
+    # Also inspect raw chunk compression stats
+    compressed_chunks = 0
+    total_chunks = 0
+    with arch_path.open("rb") as st:
+        st.seek(entry.offset)
+        end = entry.offset + entry.stored_size
+        decoded = 0
+        while decoded < entry.size:
+            stored, size = struct.unpack("<2i", st.read(8))
+            total_chunks += 1
+            if stored < size:
+                compressed_chunks += 1
+            st.seek(stored, 1)
+            pad = -(st.tell() - entry.offset) % 4
+            if pad:
+                st.seek(pad, 1)
+            decoded += size
+        assert st.tell() == end
+    extracted = b"".join(ar.chunks(entry, oodle))
     disk_db = db_path.read_bytes()
-    assert extracted == disk_db, f"{label}: LTAR roundtrip byte mismatch"
+    assert extracted == disk_db, f"{label}: LTAR Oodle roundtrip byte mismatch"
     arch_sha = hashlib.sha256(arch_path.read_bytes()).hexdigest().upper()
     db_sha = hashlib.sha256(disk_db).hexdigest().upper()
-    print(f"PASS [LTAR {label}]: {len(disk_db)} bytes, db_sha256={db_sha}, arch_sha256={arch_sha}")
+    print(
+        f"PASS [LTAR {label}]: {len(disk_db)} bytes, stored={entry.stored_size} "
+        f"({compressed_chunks}/{total_chunks} Oodle chunks, {len(disk_db)/entry.stored_size:.2f}x), "
+        f"db_sha256={db_sha}, arch_sha256={arch_sha}"
+    )
     return disk_db
 
 
@@ -1478,9 +1510,9 @@ def verify_v31_vs_v32_isolation(db32, raw32: bytes) -> None:
                 new_l = [x["reference"] for x in f32["0x7ab8b862"]]
                 assert new_l[:len(old_l)] == old_l, f"Prefix mutated on bundle list 0x{ref:08X}"
                 added = set(new_l[len(old_l):])
-                allowed_add = {"0x11700000", "0x1170008d", "0x11700011", "0x11700079"}
+                allowed_add = {"0x11700000", "0x1170008d", "0x11700011", "0x11700079", "0x11700041", "0x11700075", "0x1170003a", "0x11700040"}  # v78: Sauron_WarForm; v85: Sauron_FairForm; v90: Baranor; v110: Castamir in all 27 lists
                 if ref == 0x84200065:
-                    allowed_add = allowed_add | {"0x11700034"}  # v64: Nazgul_Generic_DCBL
+                    allowed_add = allowed_add | {"0x11700034", "0x11700038"}  # v64: Nazgul_Generic_DCBL; v104: Idril
                 assert added <= allowed_add and "0x11700000" in added, (
                     f"Unexpected bundle list additions on 0x{ref:08X}: {added}"
                 )
@@ -1880,11 +1912,50 @@ def verify_v60(db, raw_db: bytes) -> None:
     print("PASS [v61]: Clean Nazgul+Balrog FP_ONLY Biped_BaseMelee clones (0x3910005E/87, StageData 0x3BF0000C) + Arena BipVsBip (0x68100060) + Planner 4 passive steps stripped + P0017 53/53!")
 
 
+def verify_castamir_v112(db) -> None:
+    def fmap(rid: int) -> dict[str, object]:
+        return {f["hash"]: f["value"] for f in db.fields(rid)}
+
+    def ref_of(val: object) -> str | None:
+        return val.get("reference") if isinstance(val, dict) else None
+
+    # 1. Core records exist (incl. Faction.Role 0x87A002EC, outside CLOSURE_CATS)
+    role_f = fmap(0x87A002EC)
+    assert len(role_f) == 29, f"Unexpected Faction.Role 0x87A002EC field count: {len(role_f)}"
+    cas_model = fmap(0x85100016)
+    assert cas_model.get("0x2814f9a6") == "GP_Castimir" or "GP_Castimir" in str(cas_model.get("0x2814f9a6")), (
+        f"Unexpected Castamir NameAtom on 0x85100016: {cas_model.get('0x2814f9a6')}"
+    )
+    # 2. Fast Fight Pit showdown pool: ONLY [0x58F00F73]
+    pool_v = fmap(0x52C000FA).get("0xe9b632db")
+    pool_refs = [ref_of(x) for x in pool_v] if isinstance(pool_v, list) else [ref_of(pool_v)]
+    assert pool_refs == ["0x58f00f73"], f"Expected Castamir shwdn pool ['0x58f00f73'], got {pool_refs}"
+    # 3. Continuous Option B combat VO (0x0FFFBED5=0, 4 war lines, act CD=3.0s)
+    vo_f = fmap(0x8EB00E1C)
+    assert vo_f.get("0x0fffbed5") == 0, f"Expected 0x0FFFBED5=0, got {vo_f.get('0x0fffbed5')}"
+    vo_atoms = vo_f.get("0x320ef441")
+    assert isinstance(vo_atoms, list) and len(vo_atoms) == 4, f"Expected 4 Castamir VO atoms, got {vo_atoms}"
+    assert abs(float(fmap(0x84900696).get("0xd5a6b0a9")) - 3.0) < 1e-4
+    # 4. Sword finishers cooldown [2.5, 3.5]s & 6/6 cloned attacks
+    ik_cd = fmap(0x99600082).get("0x31b676af")
+    assert isinstance(ik_cd, dict) and ik_cd.get("components") == [2.5, 3.5], f"Unexpected 0x99600082: {ik_cd}"
+    ik_pool = [ref_of(x) for x in (fmap(0x52C000EB).get("0xe9b632db") or [])]
+    assert len(ik_pool) == 6, f"Expected 6 Castamir IK finishers, got {ik_pool}"
+    # 5. Clean InventorySetup lists (zero 0x6E4009AF/0x6E400D1A in both lists)
+    inv_f = fmap(0x48D00058)
+    for lh in ("0x4877a6c8", "0x84385676"):
+        lst = [ref_of(x) for x in (inv_f.get(lh) or [])]
+        assert "0x6e4009af" not in lst and "0x6e400d1a" not in lst and "0x6e4011db" in lst, (
+            f"Bad Castamir inventory list {lh}: {lst}"
+        )
+    print("PASS [Castamir #11 v112]: Role 0x87A002EC(29f), NameAtom=GP_Castimir, FastPit=[0x58F00F73], VO(0x0FFFBED5=0, 4 lines, 3.0s), IK=6/6 @ [2.5,3.5]s, Inv clean!")
+
+
 def main() -> int:
     import argparse
     from blindagem_guard import ALL_BOSSES, verify_frozen_bosses
 
-    ap = argparse.ArgumentParser(description="Lab verify v61 + CaptainForms.dll v0.9.4")
+    ap = argparse.ArgumentParser(description="Lab verify v112 + CaptainForms.dll v0.14.20-dev")
     ap.add_argument("--unlock-boss", action="append", choices=ALL_BOSSES, default=[])
     args = ap.parse_args()
 
@@ -1911,6 +1982,7 @@ def main() -> int:
     verify_v57(db_u, raw_u)
     verify_v58(db_u, raw_u)
     verify_v60(db_u, raw_u)
+    verify_castamir_v112(db_u)
     verify_v31_vs_v32_isolation(db_u, raw_u)
 
     verify_dll_and_hooks()

@@ -17,7 +17,12 @@ namespace Mod
 		Isildur = 2,
 		NazgulSisters = 3,
 		Suladan = 4,
-		Hammerhand = 5
+		Hammerhand = 5,
+		SauronWar = 6,
+		Annatar = 7,
+		Baranor = 8,
+		Idril = 9,
+		Castamir = 10
 	};
 
 	enum class LookSlot
@@ -50,6 +55,12 @@ namespace Mod
 		bool sulSwordLoaded{};
 		bool helmLoaded{};
 		bool helmHammerLoaded{};
+		bool sauronWarLoaded{};
+		bool sauronMaceLoaded{};
+		bool annatarLoaded{};
+		bool baranorLoaded{};
+		bool idrilLoaded{};
+		bool castamirLoaded{};
 	};
 
 	struct TargetSummary
@@ -73,6 +84,12 @@ namespace Mod
 		bool sulSwordBundleLoaded{};
 		bool helmBundleLoaded{};
 		bool helmHammerBundleLoaded{};
+		bool sauronWarBundleLoaded{};
+		bool sauronMaceBundleLoaded{};
+		bool annatarBundleLoaded{};
+		bool baranorBundleLoaded{};
+		bool idrilBundleLoaded{};
+		bool castamirBundleLoaded{};
 		int bodyguardSlot{ -1 };
 		int level{};
 		std::string name;
@@ -89,6 +106,7 @@ namespace Mod
 	bool IsSiegeModeActive();
 	void SyncVoiceMuteFlags();
 	bool IsAnyVoiceMuted();
+	int GetMutedVoiceCount();
 	std::uint32_t GetVoiceMuteBlockedCount();
 
 	Address GetLiveCaptain();
@@ -111,6 +129,11 @@ namespace Mod
 	bool IsNazgulSistersReady();
 	bool IsSuladanReady();
 	bool IsHelmReady();
+	bool IsSauronWarReady();
+	bool IsAnnatarReady();
+	bool IsBaranorReady();
+	bool IsIdrilReady();
+	bool IsCastamirReady();
 	bool IsBossPresetReady(BossPreset preset);
 	bool ConvertTargetToTarGoroth(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
 	bool ConvertTargetToWitchKing(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
@@ -118,6 +141,11 @@ namespace Mod
 	bool ConvertTargetToNazgulSisters(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
 	bool ConvertTargetToSuladan(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
 	bool ConvertTargetToHelm(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
+	bool ConvertTargetToSauronWar(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
+	bool ConvertTargetToAnnatar(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
+	bool ConvertTargetToBaranor(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
+	bool ConvertTargetToIdril(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
+	bool ConvertTargetToCastamir(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
 	bool ConvertTargetToSelectedBoss(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe = false);
 	bool SetCaptainLevel(int newLevel);
 	bool SaveTargetAsTemplate();

@@ -6,6 +6,7 @@ passes over the same record accumulate cleanly without overwriting prior edits.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import shutil
 import sqlite3
@@ -26,8 +27,9 @@ from blindagem_guard import (
 )
 
 PROJECT_ROOT = Path(r"C:\Users\Rafael\Desktop\Projetos Pendentes\WitchKing_Captain_Mod")
-BUILD_ROOT = PROJECT_ROOT / "build_v76_final"
+BUILD_ROOT = PROJECT_ROOT / "build_v113_final"
 LOCK_JSON = Path(__file__).with_name("frozen_bosses_hashes.json")
+OODLE_DLL = Path(r"D:\SteamLibrary\steamapps\common\ShadowOfWar\x64\oo2core_5_win64.dll")
 
 V48C_DB = Path(r"C:\Users\Rafael\.gemini\antigravity\scratch\balrog-mod\build\balrog_mvp_v4_8c\database\game\game.gamedb")
 V48C_ARCH = Path(r"C:\Users\Rafael\.gemini\antigravity\scratch\balrog-mod\build\balrog_mvp_v4_8c.arch06")
@@ -5455,6 +5457,4656 @@ def patch_v76_sisters_subtitle_polish(mg: MutableGadb) -> dict[str, int]:
     return {"v76_sisters_trigger_c0efbe12": 1}
 
 
+def patch_v77_sauron_warform_stage1(mg: MutableGadb) -> dict[str, int]:
+    """v77 Stage 1: Add Server.NPCBundle:Sauron_WarForm [0x11700041] to World_Common_Load [0x84200065].
+
+    Strictly War Form only (0x85100087 / 0x6480001F / 0x48D0004D).
+    Does NOT touch Sauron_FairForm [0x851000EF], BasicEnemy [0x83100004], AI_Nazgul_CirclePolicy [0x70E0000D],
+    ci=137, or any of the 6 LOCKED_OK bosses!
+    """
+    wcl_bundles = mg.get_array(0x84200065, 0x7AB8B862)
+    sauron_wf_bundle = 0x11700041
+    added = 0
+    if sauron_wf_bundle not in wcl_bundles:
+        wcl_bundles.append(sauron_wf_bundle)
+        assert mg.set_array(0x84200065, 0x7AB8B862, wcl_bundles), "Failed to update World_Common_Load"
+        added = 1
+    assert len(wcl_bundles) == 11, f"Expected 11 bundles in World_Common_Load, got {len(wcl_bundles)}"
+    return {"v77_wcl_added_sauron_warform": added, "v77_wcl_total": len(wcl_bundles)}
+
+
+def patch_v78_sauron_warform_stage1b(mg: MutableGadb) -> dict[str, int]:
+    """v78 Stage 1B: Open-world Bodyguard/Spawn base patches + SRN_Combat_Idle Army UI anim for Sauron_WarForm.
+
+    Strictly War Form only (0x85100087 / 0x6480001F / 0x48D0004D / 0x21F000DC / 0x40200029 / 0x09B00022).
+    Uses ONLY read-only refs to shared records + 4 unclaimed 0-xref orphans owned by 'sauron'.
+    Does NOT touch Sauron_FairForm [0x851000EF], BasicEnemy [0x83100004], AI_Nazgul_CirclePolicy [0x70E0000D],
+    ci=137, or any of the 6 LOCKED_OK bosses!
+    """
+    NONE = 0xFFFFFFFF
+
+    # 1. Preload Server.NPCBundle:Sauron_WarForm [0x11700041] in ALL 27 regional/siege NPCBundleLists
+    srn_bundle = 0x11700041
+    bundle_lists_27 = (
+        0x84200065, 0x84200084, 0x8420007E, 0x8420004E, 0x84200053, 0x84200075,
+        0x84200078, 0x84200002, 0x8420006A, 0x84200070, 0x84200017, 0x84200048,
+        0x84200047, 0x84200046, 0x8420005B, 0x84200039, 0x84200006, 0x84200010,
+        0x84200072, 0x84200056, 0x84200069, 0x84200037, 0x84200083, 0x84200003,
+        0x8420005F, 0x84200063, 0x84200041,
+    )
+    bl_added = 0
+    for bl_ref in bundle_lists_27:
+        bl = mg.get_array(bl_ref, 0x7AB8B862)
+        if srn_bundle not in bl:
+            bl.append(srn_bundle)
+            assert mg.set_array(bl_ref, 0x7AB8B862, bl), f"Failed to update bundle list {hex(bl_ref)}"
+            bl_added += 1
+
+    # 2. Exclusive Character.Models:Sauron_WarForm [0x85100087]
+    srn_model = 0x85100087
+    assert mg.set_scalar(srn_model, 0x588838FB, NONE)        # clear BorderMember NavMarker override
+    assert mg.set_scalar(srn_model, 0x01E953C1, 0x04E00004)  # StateEffects:LegendaryTrollFX
+    assert mg.set_scalar(srn_model, 0x2017AF01, 0x881001A6)  # NavMarkerType:BalrogNav
+    assert mg.set_scalar(srn_model, 0x8731DD42, 0x47700000)  # PossibleActionSettings:Monsters
+
+    # 3. Exclusive AI.CharacterTypes:Sauron_WarForm [0x40200029] (read-only refs only; BasicEnemy untouched!)
+    srn_ct = 0x40200029
+    assert mg.set_scalar(srn_ct, 0x7F3C2CF5, 0x62D00003)     # AI.Perception (read-only shared Nazgul aggro)
+    assert mg.set_scalar(srn_ct, 0x7E402290, 0x31700004)     # AI.SensorSets:WarlordLookout
+    assert mg.set_scalar(srn_ct, 0xFF4D88B6, 0x04800008)     # AI.Alertness.Profile (Balrog, read-only)
+    assert mg.set_scalar(srn_ct, 0xC5614F4E, 0xA0A00010)     # AI.Perception.TargetTypes:Bipeds
+    assert mg.set_scalar(srn_ct, 0x0E2A6ADD, 0x1C200003)     # AI.TargetSelectSets:Family_Weaponless
+    assert mg.set_scalar(srn_ct, 0x666EC69C, 0x5A400013)     # AI.CombatThreatPicker (read-only shared Nazgul)
+    assert mg.set_scalar(srn_ct, 0x3945DDB7, 0x83100003)     # Clean biped planner (NOT BasicEnemy 0x83100004!)
+    assert mg.set_scalar(srn_ct, 0x8EC536BC, 0x64A0000B)     # Character.Alignments:PlayerFollower
+    assert mg.set_scalar(srn_ct, 0xCC2E3F45, 0x64A00024)     # Character.Alignments:WraithInfight
+    assert mg.set_scalar(srn_ct, 0xC2F8DFB5, 0x64A00025)     # Character.Alignments:Branded
+    if mg.has_field(srn_ct, 0x40B5D178):
+        assert mg.set_scalar(srn_ct, 0x40B5D178, 1)
+    if mg.has_field(0x09B00022, 0x70BA7779):
+        assert mg.set_scalar(0x09B00022, 0x70BA7779, 1)      # AI.SpawnAmbientAIType:Nazgul_Sauron_WarForm
+
+    # 4. Exclusive Combat.Tree:AI_Sauron_WarForm [0x21F000DC]
+    srn_tree = 0x21F000DC
+    assert mg.set_scalar(srn_tree, 0xACDEB7B3, 0x6480001F)   # AI.Template:Nazgul_Sauron_WarForm
+    if mg.has_field(srn_tree, 0x1DB8A6C2):
+        assert mg.set_array(srn_tree, 0x1DB8A6C2, [])        # clear AI_Bip_Taunt_TargetDead
+
+    # 5. Exclusive Combat.InventorySetup:AI_Sauron_Warform [0x48D0004D]
+    #    Preserve I_Am_Nazgul_Sauron_War [0x6E400802]!
+    srn_inv = 0x48D0004D
+    cur_inv = mg.get_array(srn_inv, 0x4877A6C8)
+    assert 0x6E400802 in cur_inv, "I_Am_Nazgul_Sauron_War [0x6E400802] must be preserved!"
+    assert mg.set_array(srn_inv, 0x1BD8EBAB, [0x6E4009AF])   # Grunt_PlayerFollowerItems -> FactionPlayerFollower
+    assert mg.set_array(srn_inv, 0x9223DAD4, [0x6E4009AF])   # Named_PlayerFollowerItems -> FactionPlayerFollower
+    if mg.has_field(srn_inv, 0x84385676):
+        hidden_items = [x for x in mg.get_array(srn_inv, 0x84385676) if x != 0x6E4008B0]
+        assert mg.set_array(srn_inv, 0x84385676, hidden_items)
+
+    # 6. Army/Details UI A-pose fix (0-xref unclaimed orphans, ZERO append in ci=137!)
+    #    Dedicated Faction.Role [0x87A000EA] (cloned from _Role_EmptyString -> empty title)
+    #    drives SRN_Combat_Idle strictly for Sauron_WarForm (zero impact on all 6 locked bosses!)
+    srn_role = claim_orphan(0x87A000EA, "sauron")
+    mg.clone_record_from(srn_role, 0x87A00036)  # _Role_EmptyString
+
+    srn_ui_pred = claim_orphan(0x3C500023, "sauron")
+    mg.clone_record_from(srn_ui_pred, 0x3C500009)  # Nazgul_Twin_1 schema
+    assert mg.set_array(srn_ui_pred, 0x64303510, [0x571000D3])  # Combat.CharacterTypeList:Nazgul
+    assert mg.set_scalar(srn_ui_pred, 0x4179DD96, srn_role)     # Faction.Role:Role_Banished (Sauron-only)
+
+    srn_hui = claim_orphan(0x3EB000D4, "sauron")
+    mg.clone_record_from(srn_hui, 0x3EB00256)  # QS_DualParticipant_OrcPsycho_WalkToFaceOff_A schema
+    assert mg.set_scalar(srn_hui, 0x2EF7AD51, mg.append_string_atom("SRN_Combat_Idle"))
+
+    srn_choice = claim_orphan(0x0E50000F, "sauron")
+    mg.clone_record_from(srn_choice, 0x0E500417)  # Simple_Nazgul_Idle schema
+    assert mg.set_scalar(srn_choice, 0xF6BB663F, srn_ui_pred)
+    assert mg.set_scalar(srn_choice, 0x06E938D4, srn_hui)
+    assert mg.set_scalar(srn_choice, 0x5A50498D, NONE)  # clear Orc facial anim tag
+
+    ui_groups = (0x9BD00044, 0x9BD0003D, 0x9BD0003E, 0x9BD00088, 0x9BD00089)
+    for grp_ref in ui_groups:
+        cur = [x for x in mg.get_array(grp_ref, 0xA1894FC9) if x != NONE and x != srn_choice]
+        assert mg.set_array(grp_ref, 0xA1894FC9, [srn_choice] + cur)
+
+    return {
+        "v78_bundle_lists_added": bl_added,
+        "v78_bundle_lists_total": len(bundle_lists_27),
+        "v78_srn_role": srn_role,
+        "v78_srn_ui_pred": srn_ui_pred,
+        "v78_srn_hui": srn_hui,
+        "v78_srn_choice": srn_choice,
+        "v78_ui_groups_updated": len(ui_groups),
+    }
+
+
+def patch_v79_sauron_warform_stage2(mg: MutableGadb) -> dict[str, int]:
+    """v79 Stage 2: Autonomous combat, PushBack & FireSpot_AOE (ally-safe), 70k HP, ~15k flat dmg for Sauron_WarForm.
+
+    Strictly War Form only. Zero edits to shared records (0xA660019A, 0x3260028E, 0x3260028F, 0x6AC000B4,
+    0x6AC000F4, BasicEnemy [0x83100004], AI_Nazgul_CirclePolicy [0x70E0000D], Sauron_FairForm [0x851000EF]),
+    ci=137, or any of the 6 LOCKED_OK bosses!
+    """
+    NONE = 0xFFFFFFFF
+    srn_tree = 0x21F000DC
+    srn_ccp = 0x7F20001D
+    srn_model = 0x85100087
+    srn_inv = 0x48D0004D
+
+    # 1. Unlock CombatCircle & CirclePolicy on AI_Sauron_WarForm (read-only refs to proven policies/nodes)
+    assert mg.set_scalar(srn_tree, 0x30C0534A, 0x70E00000)    # BlackHand_CirclePolicy (includes BipVsBip 0x68100060!)
+    assert mg.set_array(srn_tree, 0x23F4E9CD, [0x142004AF])   # AI_Nazgul_CombatCircle
+    assert mg.set_scalar(srn_tree, 0x00B0FD3D, 0x80A00002)    # Biped_CombatCircle
+
+    # Exclusive Sauron CCP [0x7F20001D]: zero idle pauses & 35m radius
+    assert mg.set_scalar(srn_ccp, 0x8B30F0E4, f32_word(0.0))     # AttackerCancelDelay
+    assert mg.set_scalar(srn_ccp, 0xB006EE2C, f32_word(0.02))
+    assert mg.set_scalar(srn_ccp, 0x734A3EC2, f32_word(0.05))
+    assert mg.set_scalar(srn_ccp, 0x62EDA95B, f32_word(3500.0))  # 35m engagement radius
+
+    # Enable attack node selection on the 3 exclusive Sauron nodes (mirrors WK 0x142000B1)
+    for nref in (0x1420051A, 0x142001DD, 0x1420034F):
+        assert mg.set_scalar(nref, 0x190951BF, 0)
+
+    # 2. Exclusive orphan Distances + Predicates (ZERO mutation to shared 0xA660019A / 0x136000EA / 0x1360005C!)
+    dist_melee = claim_orphan(0xA6600001, "sauron")
+    assert mg.set_scalar(dist_melee, 0xC90B117D, mg.append_vec2_atom(0.0, 450.0))      # 0..4.5m melee
+    pred_melee = claim_orphan(0x13600002, "sauron")
+    mg.clone_record_from(pred_melee, 0x136000EA)
+    assert mg.set_scalar(pred_melee, 0xC90B117D if mg.has_field(pred_melee, 0xC90B117D) else 0xC90B117D, dist_melee)
+
+    dist_fire = claim_orphan(0xA6600002, "sauron")
+    assert mg.set_scalar(dist_fire, 0xC90B117D, mg.append_vec2_atom(300.0, 3500.0))    # 3..35m FireSpot_AOE
+    pred_fire = claim_orphan(0x13600003, "sauron")
+    mg.clone_record_from(pred_fire, 0x1360005C)
+    assert mg.set_scalar(pred_fire, 0xC90B117D, dist_fire)
+
+    # 3. Exclusive orphan FormulaDamage (~15,000 flat real damage; ZERO mutation to 0x6AC000B4 / 0x6AC000F4 / 0x3260028E / 0x3260028F!)
+    fd_melee = claim_orphan(0x6AC00001, "sauron")
+    mg.clone_record_from(fd_melee, 0x6AC000B4)  # Sauron's own TEMP_DMG_FORM_75Dmg_FLAT schema
+    assert mg.set_scalar(fd_melee, 0xE53CF640, mg.append_vec2_atom(14500.0, 16000.0))
+
+    fd_fire = claim_orphan(0x6AC00002, "sauron")
+    mg.clone_record_from(fd_fire, 0x6AC000B4)
+    assert mg.set_scalar(fd_fire, 0xE53CF640, mg.append_vec2_atom(14000.0, 16500.0))
+
+    # Update all 16 AI_Sauron_War_Melee attacks: repoint D0 (0x136000EA) -> pred_melee (0..4.5m) on the 4 Close attacks,
+    # keep D1/D2/D3 spacing intact (75-250 / 250-425 / 425-700 cm), and set CAD FD -> fd_melee on all 16!
+    melee_atks = mg.get_array(0x52C00344, 0xE9B632DB)
+    assert len(melee_atks) == 16, f"Expected 16 Sauron melee attacks, got {len(melee_atks)}"
+    melee_cads_patched = 0
+    d0_swapped = 0
+    for atk in melee_atks:
+        cur_preds = mg.get_array(atk, 0xBABC0C3C)
+        if 0x136000EA in cur_preds:
+            preds = [pred_melee if p == 0x136000EA else p for p in cur_preds]
+            assert mg.set_array(atk, 0xBABC0C3C, preds)
+            d0_swapped += 1
+        for cad in mg.get_array(atk, 0x8A2BA672):
+            assert mg.set_scalar(cad, 0x363AEA4F, fd_melee)
+            melee_cads_patched += 1
+    assert d0_swapped == 4, f"Expected 4 D0 Close attacks swapped, got {d0_swapped}"
+
+    # 4. Unlock PushBack (0x58F0220C / 0x58F0220D) & FireSpot_AOE (0x58F01FAA) vs Orcs/Ologs/Bosses
+    pb_strip = {0x98C0002A, 0xA6D00047, 0x31200014, 0x1310007D, 0x7A800007}
+    for pb_atk in (0x58F0220C, 0x58F0220D):
+        cur_p = mg.get_array(pb_atk, 0xBABC0C3C)
+        new_p = [p for p in cur_p if p not in pb_strip]
+        assert 0x73400000 in new_p and 0x20E00077 in new_p and 0x13600073 in new_p
+        assert mg.set_array(pb_atk, 0xBABC0C3C, new_p)
+
+    fs_strip = {0x98C0002A, 0xA6D00047, 0x79600003}
+    fs_cur = mg.get_array(0x58F01FAA, 0xBABC0C3C)
+    fs_new = [pred_fire if p == 0x1360005C else p for p in fs_cur if p not in fs_strip]
+    assert pred_fire in fs_new and 0x73400000 in fs_new and 0x20E00089 in fs_new
+    assert mg.set_array(0x58F01FAA, 0xBABC0C3C, fs_new)
+    for cad in mg.get_array(0x58F01FAA, 0x8A2BA672):
+        assert mg.set_scalar(cad, 0x363AEA4F, fd_fire)
+
+    # Zero friendly fire on FireSpot_AOE & GroundFire (PlayerFollower [0x64A0000B])
+    assert mg.set_scalar(0x13300119, 0x667502E3, 0x64A0000B)
+    assert mg.set_scalar(0x1330008A, 0x667502E3, 0x64A0000B)
+
+    # 5. Reciprocal aggro & boss utility items (keep I_Am_Nazgul_Sauron_War [0x6E400802]!)
+    assert mg.set_scalar(srn_model, 0x23E1C880, 0)
+    assert mg.set_scalar(srn_model, 0x4A38F5A7, f32_word(600.0))
+    assert mg.set_scalar(srn_model, 0x4D34F8A6, f32_word(3.0))
+
+    inv_items = [it for it in mg.get_array(srn_inv, 0x4877A6C8) if it != 0x6E400148]  # remove BloodOrc
+    assert 0x6E400802 in inv_items, "I_Am_Nazgul_Sauron_War [0x6E400802] must stay!"
+    for util_it in (0x6E400AB9, 0x6E40097F, 0x6E400AD5, 0x6E4003D7):
+        if util_it not in inv_items:
+            inv_items.append(util_it)
+    assert mg.set_array(srn_inv, 0x4877A6C8, inv_items)
+    if mg.has_field(srn_inv, 0x84385676):
+        hid = [x for x in mg.get_array(srn_inv, 0x84385676) if x != 0x6E400148]
+        assert mg.set_array(srn_inv, 0x84385676, hid)
+
+    # 6. BaseHealth [0x326002C8] (Sauron-exclusive) -> 70,000 HP
+    assert mg.set_scalar(0x326002C8, 0xBDD44FBB, f32_word(70000.0))
+
+    return {
+        "v79_hp": 70000,
+        "v79_melee_cads": melee_cads_patched,
+        "v79_fd_melee": fd_melee,
+        "v79_fd_fire": fd_fire,
+        "v79_dist_melee": dist_melee,
+        "v79_pred_melee": pred_melee,
+        "v79_dist_fire": dist_fire,
+        "v79_pred_fire": pred_fire,
+        "v79_inv_count": len(inv_items),
+    }
+
+
+def patch_v80_sauron_warform_stage3(mg: MutableGadb) -> dict[str, int]:
+    """v80 Stage 3: Unlock all 16 Sauron mace attacks, real ~15k FireSpot_AOE (zero Orc grenade buff),
+    and real ~15k + 360-deg knockback PushBack via native SHOOT; (zero slow-mo/orange flash/friendly fire).
+
+    Zero edits to shared records (0x58F02D1D, 0x7070014B, 0x70700285, 0x6AC000F4, 0xA660019A,
+    0x3260028E, 0x3260028F, BasicEnemy [0x83100004], AI_Nazgul_CirclePolicy [0x70E0000D],
+    Sauron_FairForm [0x851000EF]), ci=137, 0x58F00105 -> 0x08904250, or any of the 6 LOCKED_OK bosses!
+    """
+    NONE = 0xFFFFFFFF
+    srn_inv = 0x48D0004D
+    fd_melee = 0x6AC00001  # [14500.0, 16000.0] flat (claimed in v79 for sauron)
+    fd_fire = 0x6AC00002   # [14000.0, 16500.0] flat (claimed in v79 for sauron)
+    align_pf = 0x64A0000B  # Character.Alignments:PlayerFollower (zero friendly fire)
+    toa_kb = 0x9DF001B1    # Combat.TypeOfAttack:Knockback_Straight
+
+    # 1. Unlock all 16 AI_Sauron_War_Melee [0x52C00344] attacks:
+    #    - Set CombatAttackPredicate 0xFBCFE68D = 150 (was -1 = disabled!)
+    #    - Strip AI_Nazgul_I_Am_Sauron_War [0xA85000D6] from 0xBABC0C3C
+    #    - Keep I_Am_Nazgul_Sauron_War [0x6E400802] intact in InventorySetup [0x48D0004D]
+    melee_atks = mg.get_array(0x52C00344, 0xE9B632DB)
+    assert len(melee_atks) == 16, f"Expected 16 Sauron melee attacks, got {len(melee_atks)}"
+    caps_patched = 0
+    iam_stripped = 0
+    for atk in melee_atks:
+        caps = mg.get_array(atk, 0xF6BB663F)
+        assert len(caps) == 1, f"Expected 1 CAP on {hex(atk)}, got {caps}"
+        assert mg.set_scalar(caps[0], 0xFBCFE68D, 150)
+        caps_patched += 1
+        cur_p = mg.get_array(atk, 0xBABC0C3C)
+        if 0xA85000D6 in cur_p:
+            new_p = [p for p in cur_p if p != 0xA85000D6]
+            assert mg.set_array(atk, 0xBABC0C3C, new_p)
+            iam_stripped += 1
+    assert caps_patched == 16 and iam_stripped == 16, f"caps={caps_patched} iam={iam_stripped}"
+    assert 0x6E400802 in mg.get_array(srn_inv, 0x4877A6C8), "0x6E400802 must stay in InventorySetup!"
+
+    # 2. FireSpot_AOE real ~15,000 dmg (clone shared Orc grenade chain into 0-xref Sauron orphans)
+    fs_atk = claim_orphan(0x58F00860, "sauron")
+    mg.clone_record_from(fs_atk, 0x58F02D1D)  # Orc_Grenade_Fire_Impact_Tick schema
+    fs_cad = claim_orphan(0x9320002D, "sauron")
+    mg.clone_record_from(fs_cad, 0x932005BC)  # CAD_Orc_Grenade_Fire_Impact_Tick schema
+    assert mg.set_scalar(fs_cad, 0x363AEA4F, fd_fire)
+    assert mg.set_scalar(fs_cad, 0x5921EC7F, NONE)
+    assert mg.set_array(fs_atk, 0x8A2BA672, [fs_cad])
+
+    fs_tick = claim_orphan(0x7070021C, "sauron")  # unused SRN_War_FireSpot_GroundFire_FXAndTick
+    mg.clone_record_from(fs_tick, 0x7070014B)     # Orc_Grenade_Fire_AOE_Tick schema
+    assert mg.set_scalar(fs_tick, 0x4B301C78, fs_atk)
+
+    # Repoint Sauron-exclusive explosion tick [0x7070017E] -> fs_atk
+    assert mg.set_scalar(0x7070017E, 0x4B301C78, fs_atk)
+
+    # Swap 0x7070014B -> fs_tick inside AI_Sauron_FireSpot_AOE [0x13300119] (keep EnvIgnite_Fire + PlayerFollower!)
+    fs_ticks = mg.get_array(0x13300119, 0x9DB2AEF5)
+    assert 0x7070014B in fs_ticks, f"0x7070014B missing from 0x13300119: {fs_ticks}"
+    fs_ticks_new = [fs_tick if t == 0x7070014B else t for t in fs_ticks]
+    assert mg.set_array(0x13300119, 0x9DB2AEF5, fs_ticks_new)
+    assert mg.set_scalar(0x13300119, 0x667502E3, align_pf)
+    assert mg.set_scalar(0x1330008A, 0x667502E3, align_pf)
+
+    # 3. PushBack real ~15,000 dmg + 360-deg knockback via native SHOOT; event
+    #    (NO slow-mo, NO orange/red screen flash, NO camera lock, ZERO friendly fire!)
+    # Neutralize Sauron-exclusive SlowMo:SauronFight_Pushback [0x34E0004F] (also triggered by .anix BSLOWMO)
+    one_one = mg.append_vec2_atom(1.0, 1.0)
+    assert mg.set_scalar(0x34E0004F, 0xBF7FD109, f32_word(0.0))
+    assert mg.set_scalar(0x34E0004F, 0x2FFDAE44, f32_word(1.0))
+    for curve_h in (0xB8A4691E, 0xB151BDDC, 0x1C9B2B55, 0xA8C4DF8F, 0x74197193):
+        assert mg.set_scalar(0x34E0004F, curve_h, one_one)
+
+    # Exclusive PushBack shockwave payload: Attack -> CAD -> AOETick -> AOE (PlayerFollower) -> StickyProj -> RWD -> InvItem
+    pb_atk = claim_orphan(0x58F008E3, "sauron")
+    mg.clone_record_from(pb_atk, 0x58F02D1D)
+    pb_cad = claim_orphan(0x93200149, "sauron")
+    mg.clone_record_from(pb_cad, 0x932005BC)
+    assert mg.set_scalar(pb_cad, 0x363AEA4F, fd_melee)
+    assert mg.set_scalar(pb_cad, 0x5921EC7F, NONE)
+    assert mg.set_scalar(pb_cad, 0x6B38026F, toa_kb)
+    assert mg.set_scalar(pb_cad, 0xFEA2AD29, toa_kb)
+    assert mg.set_array(pb_atk, 0x8A2BA672, [pb_cad])
+
+    pb_tick = claim_orphan(0x70700210, "sauron")
+    mg.clone_record_from(pb_tick, 0x707000B3)  # Knockback_AoE_Tick schema
+    assert mg.set_scalar(pb_tick, 0x4B301C78, pb_atk)
+    assert mg.set_scalar(pb_tick, 0x4FC25CAA, f32_word(700.0))  # 7.0m shockwave radius
+    assert mg.set_scalar(pb_tick, 0x9B056413, f32_word(360.0))  # full 360 deg
+    assert mg.set_scalar(pb_tick, 0x6129249C, u32_int(-1))
+
+    pb_aoe = claim_orphan(0x1330002C, "sauron")
+    mg.clone_record_from(pb_aoe, 0x13300185)  # Knockback_AoE schema (single-ref 0x9DB2AEF5)
+    assert mg.set_scalar(pb_aoe, 0x9DB2AEF5, pb_tick)
+    assert mg.set_scalar(pb_aoe, 0x667502E3, align_pf)  # ZERO friendly fire on Talion/allies!
+    assert mg.set_scalar(pb_aoe, 0xE6C32606, f32_word(0.25))
+    assert mg.set_scalar(pb_aoe, 0xC9FD8599, 1)
+
+    pb_sticky = claim_orphan(0x89200004, "sauron")
+    mg.clone_record_from(pb_sticky, 0x8920003A)  # SauronWar_FireSpot_Impact schema
+    assert mg.set_scalar(pb_sticky, 0x2FD78FD1, f32_word(0.01))
+    assert mg.set_scalar(pb_sticky, 0x000D18EF, pb_aoe)
+
+    pb_rwd = claim_orphan(0x18600062, "sauron")
+    mg.clone_record_from(pb_rwd, 0x1860003A)  # SauronWar_FireSpot schema
+    assert mg.set_scalar(pb_rwd, 0x4BB56664, pb_sticky)
+    assert mg.set_scalar(pb_rwd, 0x5D6F0012, mg.append_vec2_atom(0.0, 0.05))  # instant shockwave at Sauron/target
+    assert mg.set_scalar(pb_rwd, 0x430BFD28, NONE)  # no thrown cave-troll rock mesh
+    assert mg.set_scalar(pb_rwd, 0xD93A99F7, NONE)  # no grenade NavMarker icon
+    assert mg.set_array(pb_rwd, 0x6ADB1938, [])
+
+    pb_item = claim_orphan(0x6E400010, "sauron")
+    mg.clone_record_from(pb_item, 0x6E40130C)  # Sauron_FireSpot_Ranged schema
+    assert mg.set_scalar(pb_item, 0x328CA2CD, pb_rwd)
+
+    for pb_c in (0x932005B2, 0x932031DC):
+        assert mg.set_scalar(pb_c, 0x14304E08, NONE)        # remove Sauron_PushBack_EVT (slow-mo/orange flash/camera)
+        assert mg.set_scalar(pb_c, 0xB1B44A0F, pb_item)     # launch 7m 360-deg knockback+dmg AoE on SHOOT;
+        assert mg.set_scalar(pb_c, 0x363AEA4F, fd_melee)    # ~15k flat fallback
+        assert mg.set_scalar(pb_c, 0x5921EC7F, NONE)
+        assert mg.set_scalar(pb_c, 0x6B38026F, toa_kb)
+        assert mg.set_scalar(pb_c, 0xFEA2AD29, toa_kb)
+
+    return {
+        "v80_melee_caps_150": caps_patched,
+        "v80_iam_stripped": iam_stripped,
+        "v80_fs_atk": fs_atk,
+        "v80_fs_cad": fs_cad,
+        "v80_fs_tick": fs_tick,
+        "v80_pb_atk": pb_atk,
+        "v80_pb_cad": pb_cad,
+        "v80_pb_tick": pb_tick,
+        "v80_pb_aoe": pb_aoe,
+        "v80_pb_sticky": pb_sticky,
+        "v80_pb_rwd": pb_rwd,
+        "v80_pb_item": pb_item,
+    }
+
+
+def patch_v81_sauron_warform_combat_polish(mg: MutableGadb) -> dict[str, int]:
+    """v81 Stage 3B:
+    1) Exclusive 450cm / 360-deg AoE mace collider (Helm Crush4mSquare template) on all 16 melee attacks,
+       plus KnockDown + ImpactByForce + Unblockable + BypassShield + AI_TrlCave_HitObjectAway on the 4
+       Heavy_UpToDown overhead slams (weights 400 front / 250 side).
+    2) PushBack lethal & consistent (700cm / 360-deg, 0x1330008A-matched AOE flags, PlayerFollower,
+       valid projectile model, 0.75s window, AI_TrlCave_HitObjectAway + KnockDown/ImpactByForce,
+       CD=10.0s, wt=150, SlowMo neutralized & 0x14304E08=NONE).
+    3) FireSpot_AOE no spam (CD=20.0s, wt=10), lethal explosion (600cm radius on 0x7070017E & fs_cad),
+       and lethal GroundFire DoT (43 exclusive orphan ticks -> [3000.0, 3500.0] flat, PlayerFollower,
+       ZERO edits to shared 0x70700285 / 0x58F036E6 / 0x23100026 / 0x58F02D1D / 0x7070014B / 0x6AC000F4).
+    """
+    NONE = 0xFFFFFFFF
+    fd_melee = 0x6AC00001      # [14500.0, 16000.0] flat
+    fd_fire = 0x6AC00002       # [14000.0, 16500.0] flat
+    align_pf = 0x64A0000B      # Character.Alignments:PlayerFollower
+    toa_launch = 0x9DF0050B    # Combat.TypeOfAttack:AI_TrlCave_HitObjectAway
+    cat_kd = 0x0C9005E2        # M_Generic_KnockDown
+    cat_force = 0x0C90080E     # AI_Bip_Death_ImpactByForce
+    cat_unblock = 0x0C900821   # M_Generic_Unblockable
+    cat_bypass = 0x0C90002E    # M_Generic_Bypass_DefenderShield
+
+    # 1. Exclusive 450cm / 360-deg AoE mace collider (0-xref orphans cloned from Helm recipe)
+    srn_sc = claim_orphan(0x5900003B, "sauron")
+    mg.clone_record_from(srn_sc, 0x5900004A)       # Torso shapecast
+    assert mg.set_scalar(srn_sc, 0x4FC25CAA, f32_word(450.0))
+    srn_col_aoe = claim_orphan(0x4F300006, "sauron")
+    mg.clone_record_from(srn_col_aoe, 0x4F300015)  # 360-deg knockback AOE collider
+    assert mg.set_scalar(srn_col_aoe, 0x4FC25CAA, f32_word(450.0))
+    assert mg.set_scalar(srn_col_aoe, 0x9B056413, f32_word(360.0))
+    srn_col = claim_orphan(0x23100007, "sauron")
+    mg.clone_record_from(srn_col, 0x23100016)      # Character_KnockedBack_AOEtype (0xEAD37544=1)
+    assert mg.set_array(srn_col, 0xD04E69BA, [srn_sc])
+    assert mg.set_array(srn_col, 0x5DA752C9, [srn_col_aoe])
+    assert mg.set_scalar(srn_col, 0x8586E6CE, 1)
+    assert mg.set_scalar(srn_col, 0x6C1EDF28, 1)
+    assert mg.set_scalar(srn_col, 0xBDB708AD, f32_word(5.0))
+    assert mg.set_scalar(srn_col, 0x655B8285, 1)
+
+    melee_atks = mg.get_array(0x52C00344, 0xE9B632DB)
+    assert len(melee_atks) == 16
+    cads_cleave = 0
+    for atk in melee_atks:
+        for cad in mg.get_array(atk, 0x8A2BA672):
+            assert mg.set_array(cad, 0x60588577, [srn_col])
+            assert mg.set_scalar(cad, 0xE1F66389, f32_word(180.0))
+            assert mg.set_scalar(cad, 0x0CB7F208, mg.append_vec2_atom(0.0, 450.0))
+            assert mg.set_scalar(cad, 0xBA508A9B, 3)
+            assert mg.set_scalar(cad, 0x363AEA4F, fd_melee)
+            cads_cleave += 1
+
+    # Upgrade the 4 Heavy_UpToDown overhead slams to launch Orcs flying + higher frequency
+    slam_specs = [
+        (0x58F01356, 400),  # Close_F (SRN_Mace_D0_F_L_R_UD)
+        (0x58F00F79, 400),  # Farthest_F (SRN_Mace_D3_F_L_R_UD)
+        (0x58F00D80, 250),  # Far_L (SRN_Mace_D2_L_L_R_UD)
+        (0x58F00F7B, 250),  # Farthest_R (SRN_Mace_D3_R_L_R_UD)
+    ]
+    for satk, wt in slam_specs:
+        cats = list(mg.get_array(satk, 0x9E5ECDBE))
+        for cid in (cat_kd, cat_force, cat_unblock, cat_bypass):
+            if cid not in cats:
+                cats.append(cid)
+        assert mg.set_array(satk, 0x9E5ECDBE, cats)
+        for cad in mg.get_array(satk, 0x8A2BA672):
+            assert mg.set_scalar(cad, 0x6B38026F, toa_launch)
+            assert mg.set_scalar(cad, 0xFEA2AD29, toa_launch)
+        caps = mg.get_array(satk, 0xF6BB663F)
+        assert len(caps) == 1
+        assert mg.set_scalar(caps[0], 0xFBCFE68D, wt)
+
+    # 2. PushBack lethal & consistent (zero friendly fire, zero slow-mo, 10s CD, wt=150)
+    pb_rwd = 0x18600062
+    pb_aoe = 0x1330002C
+    pb_tick = 0x70700210
+    pb_atk = 0x58F008E3
+    pb_cad = 0x93200149
+    assert mg.set_scalar(pb_rwd, 0x430BFD28, 0x75900799)  # Wep_Troll_Cave_Projectile (proven FireSpot model)
+    assert mg.set_scalar(pb_rwd, 0x5D6F0012, mg.append_vec2_atom(0.0, 0.75))
+    assert mg.set_scalar(pb_aoe, 0xEDB073B6, 1)
+    assert mg.set_scalar(pb_aoe, 0x7F5FA820, 0)
+    assert mg.set_scalar(pb_aoe, 0x667502E3, align_pf)
+    assert mg.set_scalar(pb_tick, 0xE0F6BDF4, 1)
+    assert mg.set_scalar(pb_tick, 0x3D8A6C0F, 3)
+    assert mg.set_scalar(pb_tick, 0x4FC25CAA, f32_word(700.0))
+    assert mg.set_scalar(pb_tick, 0x9B056413, f32_word(360.0))
+
+    pb_cats = list(mg.get_array(pb_atk, 0x9E5ECDBE))
+    for cid in (cat_kd, cat_force, cat_unblock):
+        if cid not in pb_cats:
+            pb_cats.append(cid)
+    assert mg.set_array(pb_atk, 0x9E5ECDBE, pb_cats)
+    assert mg.set_scalar(pb_cad, 0x6B38026F, toa_launch)
+    assert mg.set_scalar(pb_cad, 0xFEA2AD29, toa_launch)
+    assert mg.set_scalar(pb_cad, 0xE1F66389, f32_word(180.0))
+    assert mg.set_scalar(pb_cad, 0x0CB7F208, mg.append_vec2_atom(0.0, 700.0))
+    assert mg.set_scalar(pb_cad, 0x363AEA4F, fd_melee)
+
+    # PushBack frequency: CD 15s -> 10s, wt 10 -> 150
+    for sv in (0x6D200A20, 0x6D200FE6):
+        assert mg.set_scalar(sv, 0x0A9F2D31, f32_word(10.0))
+    assert mg.set_scalar(0x2C901F56, 0xFBCFE68D, 150)
+
+    # Keep SlowMo neutralized & 0x14304E08=NONE
+    for pb_c in (0x932005B2, 0x932031DC):
+        assert mg.set_scalar(pb_c, 0x14304E08, NONE)
+    assert mg.set_scalar(0x34E0004F, 0xBF7FD109, f32_word(0.0))
+    assert mg.set_scalar(0x34E0004F, 0x2FFDAE44, f32_word(1.0))
+
+    # 3. FireSpot_AOE no spam (CD=20.0s, wt=10) + lethal explosion (600cm) + lethal GroundFire DoT ([3000, 3500])
+    for sv in (0x6D2000A8, 0x6D200657):
+        assert mg.set_scalar(sv, 0x0A9F2D31, f32_word(20.0))
+    assert mg.set_scalar(0x996000F0, 0x31B676AF, mg.append_vec2_atom(20.0, 20.0))
+    assert mg.set_scalar(0x2C9029F9, 0xFBCFE68D, 10)
+
+    # Fix zero-radius explosion tick 0x7070017E & fs_cad reach/arc
+    assert mg.set_scalar(0x7070017E, 0x4FC25CAA, f32_word(600.0))
+    assert mg.set_scalar(0x9320002D, 0xE1F66389, f32_word(180.0))
+    assert mg.set_scalar(0x9320002D, 0x0CB7F208, mg.append_vec2_atom(0.0, 600.0))
+    assert mg.set_scalar(0x9320002D, 0x363AEA4F, fd_fire)
+
+    # Clone shared GroundFire DoT chain (0x58F036E6 / 0x93203C99 / 0x70700285) -> exclusive orphans!
+    fd_gf = claim_orphan(0x6AC00029, "sauron")
+    mg.clone_record_from(fd_gf, 0x6AC000B4)
+    assert mg.set_scalar(fd_gf, 0xE53CF640, mg.append_vec2_atom(3000.0, 3500.0))
+
+    gf_atk = claim_orphan(0x58F00903, "sauron")
+    mg.clone_record_from(gf_atk, 0x58F036E6)
+    gf_cad = claim_orphan(0x932002C7, "sauron")
+    mg.clone_record_from(gf_cad, 0x93203C99)
+    assert mg.set_scalar(gf_cad, 0x363AEA4F, fd_gf)
+    assert mg.set_scalar(gf_cad, 0x5921EC7F, NONE)  # remove Aligned_DamageAll!
+    assert mg.set_array(gf_atk, 0x8A2BA672, [gf_cad])
+
+    gf_tick = claim_orphan(0x7070002E, "sauron")
+    mg.clone_record_from(gf_tick, 0x70700285)
+    assert mg.set_scalar(gf_tick, 0x4B301C78, gf_atk)
+
+    gf_list = list(mg.get_array(0x1330008A, 0x9DB2AEF5))
+    replaced = sum(1 for x in gf_list if x == 0x70700285)
+    assert replaced == 43, f"Expected 43 GroundFire ticks in 0x1330008A, got {replaced}"
+    gf_list_new = [gf_tick if x == 0x70700285 else x for x in gf_list]
+    assert mg.set_array(0x1330008A, 0x9DB2AEF5, gf_list_new)
+    assert mg.set_scalar(0x1330008A, 0x667502E3, align_pf)
+
+    return {
+        "v81_srn_col": srn_col,
+        "v81_cads_cleave": cads_cleave,
+        "v81_slams_upgraded": len(slam_specs),
+        "v81_pb_cd_s": 10,
+        "v81_pb_wt": 150,
+        "v81_fs_cd_s": 20,
+        "v81_gf_fd": fd_gf,
+        "v81_gf_atk": gf_atk,
+        "v81_gf_cad": gf_cad,
+        "v81_gf_tick": gf_tick,
+        "v81_gf_ticks_replaced": replaced,
+    }
+
+
+def patch_v82_sauron_warform_persist_voices_showdown(mg: MutableGadb) -> dict[str, int]:
+    """v82 Stage 4: Persistence (Save/Load) + 17 PT-BR Combat Voices + Dedicated Showdown / Fight Pit for Sauron_WarForm.
+
+    - ZERO append in ci=137; ZERO touch to 0x58F00105 -> 0x08904250 (Sisters Teleport_AOE).
+    - ZERO touch to all 6 LOCKED_OK bosses, BasicEnemy [0x83100004], AI_Nazgul_CirclePolicy [0x70E0000D],
+      Sauron_FairForm [0x851000EF], or any shared v81 record.
+    - Preserves all v81 combat tuning & I_Am_Nazgul_Sauron_War [0x6E400802] in InventorySetup [0x48D0004D].
+    """
+    NONE = 0xFFFFFFFF
+    srn_tree = 0x21F000DC
+    srn_model = 0x85100087
+    srn_inv = 0x48D0004D
+
+    # --- BLOCK 1: Persistence (Save/Load) Fix ---
+    assert mg.set_scalar(srn_tree, 0x745C1217, 1)           # CanBecomeFactionMember = True
+    assert mg.set_scalar(srn_tree, 0xB515B665, 0x2F500000)  # Combat.XPSetup:Orc
+    assert mg.set_scalar(srn_tree, 0xC65536F9, 0x35200114)  # Assault_Capture_Off_Rate
+    assert mg.set_scalar(srn_tree, 0xCA514967, 0x35200234)  # Assault_Capture_Def_Rate
+    assert mg.set_scalar(srn_model, 0x2814F9A6, mg.append_string_atom("App_Name_Sauron"))
+    assert 0x6E400802 in mg.get_array(srn_inv, 0x4877A6C8), "I_Am_Nazgul_Sauron_War [0x6E400802] must stay!"
+
+    # --- BLOCK 2: All 17 PT-BR Combat Voices (dual Online + Campaign hooks, 0-xref orphans) ---
+    # Collect exact 17 string atoms from 220g (6) + 220e (3) + 220a (7) + 220f_020 (1)
+    srn_vo_atoms_17: list[int] = []
+    for bucket_ref in (0x8EB00A63, 0x8EB0238C, 0x8EB04117, 0x8EB00BF9):
+        for atom in mg.get_array(bucket_ref, 0x320EF441):
+            if atom not in srn_vo_atoms_17:
+                srn_vo_atoms_17.append(atom)
+    assert len(srn_vo_atoms_17) == 17, f"Expected 17 unique Sauron voice atoms, got {len(srn_vo_atoms_17)}"
+
+    base_conds = [
+        0x306007B2, 0x306008D7, 0x3060033B, 0x30600018,
+        0x3060089D, 0x306006ED, 0x306005AA, 0x30600991,
+    ]
+    srn_vo_key    = 0xA6E00B57  # exclusive to 0x0060001C (AI_Sauron_PushBack_Atk_B/F)
+    srn_vo_act006 = 0x0060001C  # dx_Fi01_220g_SauronWarFormCbt
+    srn_vo_on_hk  = claim_orphan(0xA0D00133, "sauron")
+    srn_vo_on_act = claim_orphan(0x849004C2, "sauron")
+    srn_vo_on_dlg = claim_orphan(0x8EB0040C, "sauron")  # recycled 0-xref name -> register in kModDlgEvents (owner=6)!
+    srn_vo_c_hk   = claim_orphan(0xA0D0020B, "sauron")
+    srn_vo_c_act  = claim_orphan(0x849004C8, "sauron")
+    srn_vo_c_dlg  = claim_orphan(0x8EB00862, "sauron")  # recycled 0-xref name -> register in kModDlgEvents (owner=6)!
+
+    # Online bucket (14s CD, 65% chance, 45m dist, all 17 PT-BR lines)
+    mg.clone_record_from(srn_vo_on_dlg, 0x8EB00A63)
+    assert mg.set_array(srn_vo_on_dlg, 0x320EF441, list(srn_vo_atoms_17))
+    assert mg.set_scalar(srn_vo_on_dlg, 0x4CED6E3A, f32_word(14.0))
+    assert mg.set_scalar(srn_vo_on_dlg, 0x4712593B, f32_word(45.0))
+    assert mg.set_scalar(srn_vo_on_dlg, 0xC927856F, f32_word(45.0))
+    assert mg.set_scalar(srn_vo_on_dlg, 0xC0EFBE12, 1)
+
+    mg.clone_record_from(srn_vo_on_act, 0x849010A7)
+    assert mg.set_scalar(srn_vo_on_act, 0x55D509E8, srn_vo_on_dlg)
+
+    mg.clone_record_from(srn_vo_on_hk, 0xA0D0011C)
+    assert mg.set_scalar(srn_vo_on_hk, 0x0B1D03BD, srn_vo_on_act)
+    assert mg.set_array(srn_vo_on_hk, 0x2CBF6390, base_conds + [0x306006DA, 0x306003E8])
+
+    # Campaign bucket (5s CD, 100% chance, 45m dist, all 17 PT-BR lines, no shared limiter)
+    mg.clone_record_from(srn_vo_c_dlg, srn_vo_on_dlg)
+    assert mg.set_array(srn_vo_c_dlg, 0x320EF441, list(srn_vo_atoms_17))
+    assert mg.set_scalar(srn_vo_c_dlg, 0x4CED6E3A, f32_word(5.0))
+    assert mg.set_scalar(srn_vo_c_dlg, 0x4712593B, f32_word(45.0))
+    assert mg.set_scalar(srn_vo_c_dlg, 0xC927856F, f32_word(45.0))
+    assert mg.set_scalar(srn_vo_c_dlg, 0xC0EFBE12, 1)
+    if mg.has_field(srn_vo_c_dlg, 0x587ADED5):
+        assert mg.set_scalar(srn_vo_c_dlg, 0x587ADED5, NONE)
+
+    mg.clone_record_from(srn_vo_c_act, srn_vo_on_act)
+    assert mg.set_scalar(srn_vo_c_act, 0x55D509E8, srn_vo_c_dlg)
+
+    mg.clone_record_from(srn_vo_c_hk, 0xA0D00339)
+    assert mg.set_scalar(srn_vo_c_hk, 0x0B1D03BD, srn_vo_c_act)
+    assert mg.set_array(srn_vo_c_hk, 0x2CBF6390, base_conds + [0x30600B74])
+
+    assert mg.set_array(srn_vo_key, 0x4EA9AD00, [srn_vo_on_hk, srn_vo_c_hk])
+    assert mg.set_scalar(srn_vo_act006, 0x6FEC1731, srn_vo_key)
+
+    # Wire 0x0060001C onto all 4 Heavy_UpToDown slams + FireSpot_AOE (already on PushBack_B/F)
+    # Preserves 0xFD71EF03 (cbt_sauron_FF_pl_imps) mace impact SFX untouched!
+    vo_atks_wired = 0
+    for atk_r in (0x58F01356, 0x58F00F79, 0x58F00D80, 0x58F00F7B, 0x58F01FAA, 0x58F0220C, 0x58F0220D):
+        cur_a = [x for x in mg.get_array(atk_r, 0x019C59D3) if x != NONE]
+        if srn_vo_act006 not in cur_a:
+            cur_a.append(srn_vo_act006)
+            assert mg.set_array(atk_r, 0x019C59D3, cur_a)
+            vo_atks_wired += 1
+
+    # --- BLOCK 3: Dedicated Showdown / Fight Pit (ZERO append in ci=137!) ---
+    pres_atom = mg.append_string_atom("Presentation")
+    b_04 = f32_word(0.4)
+    b_00 = f32_word(0.0)
+    srn_showdown_specs = (
+        (0x58F00000, 0x08900000, "SRN_Buff_Combat_Idle"),
+        (0x58F00001, 0x08900001, "SRN_Cast_FireSpot"),
+        (0x58F00002, 0x08900002, "SRN_Cast_PushBack"),
+        (0x58F00003, 0x08900003, "SRN_Combat_Idle"),
+        (0x58F00004, 0x08900004, "SRNF_TransToWarForm"),
+        (0x58F00005, 0x08900005, "SRN_Mace_D0_F_L_R_UD"),
+    )
+    for _atk_id, dst_ad, clip_name in srn_showdown_specs:
+        claim_orphan(dst_ad, "sauron")
+        mg.clone_record_from(dst_ad, 0x08900EFC)  # dc=54 clean Presentation AD template
+        assert mg.set_scalar(dst_ad, 0x87B8EE23, mg.append_string_atom(clip_name))
+        assert mg.set_scalar(dst_ad, 0xF304610B, pres_atom)
+        assert mg.set_scalar(dst_ad, 0x3B8F5733, b_04)
+        assert mg.set_scalar(dst_ad, 0x41EE9F8B, b_00)
+
+    srn_f5 = claim_orphan(0x0BA00000, "sauron")
+    mg.clone_record_from(srn_f5, 0x0BA039ED)
+    assert mg.set_scalar(srn_f5, 0x42C9D8AF, 1)
+    assert mg.set_scalar(srn_f5, 0xFD71EF03, 0xA6E02814)
+
+    wk_toa_pred = 0x9E80004D  # read-only reuse (TOA == 0x9DF00002)
+    srn_new_atks: list[int] = []
+    for atk_id, dst_ad, _clip_name in srn_showdown_specs:
+        atk = claim_orphan(atk_id, "sauron")
+        mg.clone_record_from(atk, 0x58F041B0)  # cad 0x932035ed = ALL NONE (0 col / 0 proj / 0 dmg / 0 SlowMo)
+        assert mg.set_array(atk, 0xA7FE524E, [dst_ad])
+        assert mg.set_array(atk, 0xBABC0C3C, [wk_toa_pred])
+        assert mg.set_array(atk, 0x9E5ECDBE, [0x0C90030D])  # AI_Bip_Presentation
+        assert mg.set_array(atk, 0x02A91C5B, [0x9D400014])  # ActiveShowdownGiven_Distance
+        assert mg.set_array(atk, 0xCB52D163, [0x68300000])  # CanBeHitByProjectiles:No
+        assert mg.set_array(atk, 0x019C59D3, [0x74700000])  # ClearAllDOTBuffs:Clear
+        assert mg.set_array(atk, 0xF5F56F2A, [srn_f5])
+        srn_new_atks.append(atk)
+
+    srn_pres_pool = claim_orphan(0x52C00002, "sauron")
+    mg.clone_record_from(srn_pres_pool, 0x52C0054A)
+    assert mg.set_array(srn_pres_pool, 0xE9B632DB, list(srn_new_atks))
+
+    srn_pres_node = claim_orphan(0x14200000, "sauron")
+    mg.clone_record_from(srn_pres_node, 0x142002A0)
+    assert mg.set_scalar(srn_pres_node, 0x2306F985, 1)
+    assert mg.set_scalar(srn_pres_node, 0x190951BF, 1)
+    assert mg.set_array(srn_pres_node, 0xE6A2E99F, [srn_pres_pool])
+    assert mg.set_scalar(srn_tree, 0xB73057C2, srn_pres_node)
+
+    # Conditions: Source_IsSauronWarForm + expand !Source_IsShowdownNazgul [0x27800051] -> all 8 boss models
+    STR_WITCHKING = 1819756
+    STR_ISILDUR = 501020
+    STR_SULADAN = 504024
+    STR_HELM = 503816
+    STR_TWIN_1 = 503840
+    STR_TWIN_2 = 503860
+    STR_BALROG = 123388
+    STR_SAURON_WF = 735156  # verified exact existing pool atom b'Sauron_WarForm'
+
+    gc_srn = claim_orphan(0x27800000, "sauron")
+    mg.clone_record_from(gc_srn, 0x2780086F)
+    assert mg.set_array(gc_srn, 0x94E7CD80, [STR_SAURON_WF])
+
+    cond_srn = claim_orphan(0x30600001, "sauron")
+    mg.clone_record_from(cond_srn, 0x3060043E)
+    assert mg.set_scalar(cond_srn, 0xF9408122, gc_srn)
+
+    assert mg.set_array(0x27800051, 0x94E7CD80, [
+        STR_WITCHKING, STR_ISILDUR, STR_SULADAN, STR_HELM,
+        STR_TWIN_1, STR_TWIN_2, STR_BALROG, STR_SAURON_WF,
+    ])
+
+    # Dedicated silent Showdown AudioHook.Action -> trigger 0x8EB002DA + Anim/Dlg Hooks
+    srn_dlg_act = claim_orphan(0x84900000, "sauron")
+    mg.clone_record_from(srn_dlg_act, 0x84904184)
+    assert mg.set_scalar(srn_dlg_act, 0x55D509E8, 0x8EB002DA)  # dx_Fi01_220a_030_Sauron (Showdown trigger)
+    assert mg.set_scalar(srn_dlg_act, 0x6E80C73A, b_00)
+    assert mg.set_scalar(srn_dlg_act, 0xB6EEBB3C, b_00)
+
+    srn_anim_hook = claim_orphan(0xA0D00000, "sauron")
+    mg.clone_record_from(srn_anim_hook, 0xA0D041B1)
+    assert mg.set_array(srn_anim_hook, 0x2CBF6390, [cond_srn])
+    assert mg.set_scalar(srn_anim_hook, 0x0B1D03BD, 0x8490021C)
+
+    srn_dlg_hook = claim_orphan(0xA0D00001, "sauron")
+    mg.clone_record_from(srn_dlg_hook, 0xA0D041B1)
+    assert mg.set_array(srn_dlg_hook, 0x2CBF6390, [cond_srn])
+    assert mg.set_scalar(srn_dlg_hook, 0x0B1D03BD, srn_dlg_act)
+
+    # Insert 0xA0D00000 right after 0xA0D000F8 (Balrog) in all 42 Campaign PR_* keys
+    pr_anim_keys_all = (
+        0xA6E014E4, 0xA6E01C98, 0xA6E013E1, 0xA6E0304A,
+        0xA6E002C3, 0xA6E0038B, 0xA6E0432C, 0xA6E00F89,
+        0xA6E0079F, 0xA6E02663, 0xA6E00996, 0xA6E04817,
+        0xA6E00BA8, 0xA6E01242, 0xA6E0165B, 0xA6E015E6,
+        0xA6E01422, 0xA6E02887, 0xA6E00FFC, 0xA6E02AE2,
+        0xA6E002AA, 0xA6E00E70, 0xA6E042D5, 0xA6E021CB,
+        0xA6E01F81, 0xA6E03A11, 0xA6E03D90, 0xA6E041E5,
+        0xA6E00693, 0xA6E037E5, 0xA6E02174, 0xA6E045FB,
+        0xA6E000DA, 0xA6E01526, 0xA6E042FD, 0xA6E02274,
+        0xA6E03B81, 0xA6E0277C, 0xA6E03D32, 0xA6E02FC2,
+        0xA6E02286, 0xA6E03A22,
+    )
+    pr_anim_added = 0
+    for kref in pr_anim_keys_all:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != srn_anim_hook]
+        assert 0xA0D000F8 in hooks, f"Missing 0xA0D000F8 on PR key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D000F8) + 1, srn_anim_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+        pr_anim_added += 1
+
+    # Insert 0xA0D00001 at index 6 (right after 0xA0D00132, Balrog) in all 29 Campaign PR_Dialog_* keys
+    pr_dlg_keys = (
+        0xA6E02C3C, 0xA6E00FE0, 0xA6E032D8, 0xA6E03F11,
+        0xA6E04249, 0xA6E02517, 0xA6E01358, 0xA6E036AB,
+        0xA6E00933, 0xA6E00915, 0xA6E0031D, 0xA6E03A58,
+        0xA6E02413, 0xA6E03159, 0xA6E046E5,
+        0xA6E02A7E, 0xA6E020A4, 0xA6E020A5, 0xA6E030EC,
+        0xA6E03C30, 0xA6E01112, 0xA6E01113,
+        0xA6E03A53, 0xA6E041A5, 0xA6E03344, 0xA6E028D3,
+        0xA6E03A98, 0xA6E01A02, 0xA6E029B5,
+    )
+    pr_dlg_added = 0
+    for kref in pr_dlg_keys:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != srn_dlg_hook]
+        assert len(hooks) >= 6 and hooks[5] == 0xA0D00132, f"Expected 0xA0D00132 at index 5 on 0x{kref:08X}"
+        hooks.insert(6, srn_dlg_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+        pr_dlg_added += 1
+
+    # Dynamic Combatant2_DialogEnd cut on trigger (0x8EB002DA) + 12 curated PT-BR Showdown lines
+    srn_13_dlgs = (
+        0x8EB002DA,  # trigger: dx_Fi01_220a_030_Sauron
+        0x8EB03D6B,  # dx_Fi01_220g_010_Sauron
+        0x8EB023B9,  # dx_Fi01_220g_020_Sauron
+        0x8EB009DA,  # dx_Fi01_220g_030_Sauron
+        0x8EB03259,  # dx_Fi01_220g_040_Sauron
+        0x8EB018E1,  # dx_Fi01_220g_050_Sauron
+        0x8EB04257,  # dx_Fi01_220g_060_Sauron
+        0x8EB00DD5,  # dx_Fi01_220e_010_Sauron
+        0x8EB03724,  # dx_Fi01_220e_020_Sauron
+        0x8EB01CCF,  # dx_Fi01_220e_030_Sauron
+        0x8EB00BF9,  # dx_Fi01_220f_020_Sauron
+        0x8EB02CB5,  # dx_Fi01_220a_040_Sauron
+        0x8EB02243,  # dx_Fi01_220a_070_Sauron
+    )
+    f1100 = f32_word(1100.0)
+    empty_atom = 76
+    for dref in srn_13_dlgs:
+        assert mg.set_scalar(dref, 0x867E6D63, 1), f"0x867E6D63 failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x96D5312C, 1), f"0x96D5312C failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x77495903, 1), f"0x77495903 failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x4712593B, f1100), f"0x4712593B failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0xC927856F, f1100), f"0xC927856F failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x5338B2FB, empty_atom), f"0x5338B2FB failed on 0x{dref:08X}"
+
+    return {
+        "v82_persist_fixed": 1,
+        "v82_vo_atoms": len(srn_vo_atoms_17),
+        "v82_vo_atks_wired": vo_atks_wired,
+        "v82_vo_on_dlg": srn_vo_on_dlg,
+        "v82_vo_c_dlg": srn_vo_c_dlg,
+        "v82_pres_node": srn_pres_node,
+        "v82_pres_pool": srn_pres_pool,
+        "v82_pool_size": len(srn_new_atks),
+        "v82_pr_anim_added": pr_anim_added,
+        "v82_pr_dlg_added": pr_dlg_added,
+        "v82_dlgs_aligned": len(srn_13_dlgs),
+    }
+
+
+def patch_v83_sauron_warform_siege_engagement(mg: MutableGadb) -> dict[str, int]:
+    """v83: Fix Sauron_WarForm engagement at Online Siege Capture Point A.
+
+    Strictly exclusive edits to AI_Sauron_WarForm [0x21F000DC] and Sauron CCP [0x7F20001D].
+    Only READ-ONLY references to 0x8D70000A (Combat.CombatCircle:Biped) and 0x4C10006F/70/71
+    (Nazgul ring setting pairs) — NEVER mutates those shared records!
+    Keeps all 6 Showdown clips, 0x14200222 excluded, all 6 bosses LOCKED_OK, and ci=137=16977.
+    """
+    srn_tree = 0x21F000DC
+    srn_ccp = 0x7F20001D
+
+    # 1. Assign Combat.CombatCircle:Biped [0x8D70000A] (matches WK / Helm / Suladan)
+    assert mg.set_scalar(srn_tree, 0xBF882C20, 0x8D70000A)
+
+    # 2. Replace single 0to100000 ring [0x4C100098] with the 3 proven short Nazgul rings (read-only refs!)
+    assert mg.set_array(srn_ccp, 0x0B7DEBBB, [0x4C10006F, 0x4C100070, 0x4C100071])
+    assert mg.set_scalar(srn_ccp, 0xB091F94C, f32_word(50.0))
+    assert mg.set_scalar(srn_ccp, 0x473CA77C, f32_word(75.0))
+
+    return {
+        "v83_combat_circle": 0x8D70000A,
+        "v83_ccp_rings": 3,
+        "v83_ccp_b091": 50,
+        "v83_ccp_473c": 75,
+    }
+
+
+def patch_v84_sauron_warform_anti_apose(mg: MutableGadb) -> dict[str, int]:
+    """v84: Eliminate occasional Sauron_WarForm A-poses (flat Capture Point B & rooftops)
+    while keeping 100% of v83 aggression, v81 combat, v82 persistence/voices/Showdown,
+    6/6 LOCKED_OK, ci=137=16977, and ZERO edits to shared records.
+    """
+    srn_tree = 0x21F000DC
+    srn_ccp = 0x7F20001D
+    srn_ct = 0x40200029
+
+    # 1. Clone 3 exclusive short Nazgul rings (250-400, 650-800, 1050-1200) with EMPTY 0x0B1D03BD=[]
+    #    (strips Bip_Avoid / Bip_Idle / Bip_Flair_LR / Bip_Taunt which have 0 clips in sauron_warform.embb!)
+    ring_specs = (
+        (0x4C1000B6, 0x4C10006F, 0x22900003, 0x22900041),  # 250to400 (Balrog_In schema)
+        (0x4C1000B7, 0x4C100070, 0x22900006, 0x2290001B),  # 650to800 (Balrog_Mid schema)
+        (0x4C1000B8, 0x4C100071, 0x22900007, 0x2290001C),  # 1050to1200 (Balrog_Out schema)
+    )
+    new_pairs: list[int] = []
+    for dst_pair, src_pair, dst_set, src_set in ring_specs:
+        claim_orphan(dst_set, "sauron")
+        mg.clone_record_from(dst_set, src_set)
+        assert mg.set_array(dst_set, 0x0B1D03BD, []), f"Failed to clear 0x0B1D03BD on 0x{dst_set:08X}"
+        claim_orphan(dst_pair, "sauron")
+        mg.clone_record_from(dst_pair, src_pair)
+        assert mg.set_scalar(dst_pair, 0xB582015B, dst_set), f"Failed to bind 0x{dst_set:08X} on 0x{dst_pair:08X}"
+        new_pairs.append(dst_pair)
+
+    assert mg.set_array(srn_ccp, 0x0B7DEBBB, new_pairs)
+    assert mg.set_scalar(srn_ccp, 0xB091F94C, f32_word(50.0))
+    assert mg.set_scalar(srn_ccp, 0x473CA77C, f32_word(75.0))
+
+    # 2. Remove AI_Bip_Taunt [0x1420052E] from Sauron's combat node list (0 taunt clips in sauron_warform.embb)
+    cur_nodes = mg.get_array(srn_tree, 0xC016C081)
+    assert 0x1420052E in cur_nodes, f"Expected 0x1420052E in 0x21F000DC.0xC016C081: {cur_nodes}"
+    new_nodes = [n for n in cur_nodes if n != 0x1420052E]
+    assert mg.set_array(srn_tree, 0xC016C081, new_nodes)
+
+    # 3. Switch Sauron PathSystem.QueryProfileSet to Balrog_Default [0x5F900001] (read-only ref!)
+    #    Prevents vertical/rooftop routes where sauron_warform.embb has 0 climb/drop/vault clips.
+    assert mg.set_scalar(srn_ct, 0x5C03E5A9, 0x5F900001)
+
+    return {
+        "v84_ring_pairs": new_pairs,
+        "v84_ring_settings": [0x22900003, 0x22900006, 0x22900007],
+        "v84_taunt_removed": 1,
+        "v84_query_profile": 0x5F900001,
+    }
+
+
+def patch_v85_annatar_fairform_etapa1(mg: MutableGadb) -> dict[str, int]:
+    """v85 Etapa 1: Annatar, o Senhor dos Presentes (Sauron_FairForm) — Base Jogavel Completa.
+
+    - Preload Server.NPCBundle:Sauron_FairForm [0x11700075] em todos os 27 NPCBundleLists (incl. World_Common_Load).
+    - Persistencia Save/Load (CanBecomeFactionMember=1, AI.Template, Off/Def Rate, FactionPlayerFollower, Hair CanSave=1).
+    - Nome oficial (0xF71CBDE8 'Sauron (Forma Bela)' / C++ override 'Annatar, o Senhor dos Presentes'), sem colisao com War Form (0xA67AEDF8).
+    - Tela do Exercito sem A-pose usando Faction.Role exclusivo [0x87A0023A] (NAO toca em Role_Banished [0x87A000EA]!).
+    - Navegacao anti-A-pose (Balrog_Default [0x5F900001] read-only) + anel clonado [0x22900016] com 0x0B1D03BD=[].
+    - Armadilhas neutralizadas: TransToWarForm/AnimKill fora de Presentations, ZERO Aligned_DamageAll (AOEs/Ticks clonados
+      com PlayerFollower [0x64A0000B]), filtro BladeOfGaladriel removido, Phase2/P0016 destravados, StateSetup/PreDeath limpos,
+      HP=55000 e dano calibrado (13-15k melee / 9-11.5k magia).
+    - NAO gasta 0x00600055 (AudioKey) nem slots ci=137 dc=54 (reservados para Etapa 2: Vozes/Mute 8/Showdown).
+    - 7/7 LOCKED_OK intocados, ci=137=16977, ZERO edicoes em registros compartilhados!
+    """
+    NONE = 0xFFFFFFFF
+    align_pf = 0x64A0000B
+
+    ff_model = 0x851000EF
+    ff_tree = 0x21F00077
+    ff_ct = 0x40200043
+    ff_inv = 0x48D00029
+    ff_ccp = 0x7F20000E
+    ff_ring_pair = 0x4C10000B
+    ff_bundle = 0x11700075
+
+    # 1. Streaming / Preload global em todos os 27 regional/siege NPCBundleLists (incl. World_Common_Load [0x84200065])
+    bundle_lists_27 = (
+        0x84200065, 0x84200084, 0x8420007E, 0x8420004E, 0x84200053, 0x84200075,
+        0x84200078, 0x84200002, 0x8420006A, 0x84200070, 0x84200017, 0x84200048,
+        0x84200047, 0x84200046, 0x8420005B, 0x84200039, 0x84200006, 0x84200010,
+        0x84200072, 0x84200056, 0x84200069, 0x84200037, 0x84200083, 0x84200003,
+        0x8420005F, 0x84200063, 0x84200041,
+    )
+    bl_added = 0
+    for bl_ref in bundle_lists_27:
+        bl = mg.get_array(bl_ref, 0x7AB8B862)
+        if ff_bundle not in bl:
+            bl.append(ff_bundle)
+            assert mg.set_array(bl_ref, 0x7AB8B862, bl), f"Failed to update bundle list 0x{bl_ref:08X}"
+            bl_added += 1
+
+    # 2. Character.Models:Sauron_FairForm [0x851000EF] (exclusivo xr=1)
+    assert mg.set_scalar(ff_model, 0x588838FB, NONE)                                     # clear BorderMember NavMarker override
+    assert mg.set_scalar(ff_model, 0x2814F9A6, mg.append_string_atom("App_Name_Sauron_FairForm"))
+    assert mg.set_scalar(ff_model, 0x8731DD42, 0x47700000)                               # PossibleActionSettings:Monsters
+    assert mg.set_scalar(ff_model, 0x23E1C880, 0)                                        # reciprocal aggro
+    assert mg.set_scalar(ff_model, 0x4A38F5A7, f32_word(600.0))
+    assert mg.set_scalar(ff_model, 0x4D34F8A6, f32_word(3.0))
+
+    # 3. Persistencia + Neutralizacao de Estados de Campanha em Combat.Tree:AI_Sauron_FairForm [0x21F00077]
+    assert mg.set_scalar(ff_tree, 0x745C1217, 1)                                         # CanBecomeFactionMember = True
+    assert mg.set_scalar(ff_tree, 0xACDEB7B3, 0x64800044)                                # AI.Template:Nazgul_Sauron_FairForm
+    assert mg.set_scalar(ff_tree, 0xC65536F9, 0x35200114)                                # Assault_Capture_Off_Rate
+    assert mg.set_scalar(ff_tree, 0xCA514967, 0x35200234)                                # Assault_Capture_Def_Rate
+    assert mg.set_scalar(ff_tree, 0xB515B665, 0x2F500000)                                # Combat.XPSetup:Orc
+    assert mg.set_scalar(ff_tree, 0xBF882C20, 0x8D70000A)                                # Combat.CombatCircle:Biped (read-only)
+    assert mg.set_scalar(ff_tree, 0x30C0534A, 0x70E00000)                                # BlackHand_CirclePolicy (read-only; 0x70E0000D intocado!)
+    assert mg.set_array(ff_tree, 0x1DB8A6C2, [])                                         # clear AI_Bip_Taunt_TargetDead (0 taunt clips)
+    assert mg.set_scalar(ff_tree, 0x540E3618, NONE)                                      # clear AI_Sauron_Fair_State (PreDeath/Weakened/HoG loops)
+    assert mg.set_scalar(ff_tree, 0x3AFDD961, NONE)                                      # clear AutoState:AI_Sauron_Fair_PreDeath
+    assert mg.set_array(0x15C0000F, 0x21047106, [])                                      # clear StateSetup:Sauron_Fair [xr=1]
+
+    # Habilitar selecao nos 3 nos exclusivos de ataque do FairForm (espelha v79)
+    for nref in (0x14200189, 0x14200254, 0x142000A4):
+        assert mg.set_scalar(nref, 0x190951BF, 0)
+
+    # 4. AI.CharacterTypes:Sauron_FairForm [0x40200043] — aggro + alinhamento + Balrog_Default anti-A-pose
+    assert mg.set_scalar(ff_ct, 0x5C03E5A9, 0x5F900001)                                  # PathSystem:Balrog_Default (read-only!)
+    assert mg.set_scalar(ff_ct, 0x7F3C2CF5, 0x62D00003)                                  # AI.Perception (shared Nazgul aggro, read-only)
+    assert mg.set_scalar(ff_ct, 0x7E402290, 0x31700004)                                  # AI.SensorSets:WarlordLookout (read-only)
+    assert mg.set_scalar(ff_ct, 0xFF4D88B6, 0x04800008)                                  # AI.Alertness.Profile:Balrog (read-only)
+    assert mg.set_scalar(ff_ct, 0xC5614F4E, 0xA0A00010)                                  # AI.Perception.TargetTypes:Bipeds (read-only)
+    assert mg.set_scalar(ff_ct, 0x0E2A6ADD, 0x1C200003)                                  # AI.TargetSelectSets:Family_Weaponless (read-only)
+    assert mg.set_scalar(ff_ct, 0x666EC69C, 0x5A400013)                                  # AI.CombatThreatPicker (shared Nazgul, read-only)
+    assert mg.set_scalar(ff_ct, 0x3945DDB7, 0x83100003)                                  # clean biped planner (NOT BasicEnemy 0x83100004!)
+    assert mg.set_scalar(ff_ct, 0x8EC536BC, align_pf)                                    # PlayerFollower
+    assert mg.set_scalar(ff_ct, 0xCC2E3F45, 0x64A00024)                                  # WraithInfight
+    assert mg.set_scalar(ff_ct, 0xC2F8DFB5, 0x64A00025)                                  # Branded
+    if mg.has_field(ff_ct, 0x40B5D178):
+        assert mg.set_scalar(ff_ct, 0x40B5D178, 1)
+    if mg.has_field(0x09B00055, 0x70BA7779):
+        assert mg.set_scalar(0x09B00055, 0x70BA7779, 1)
+
+    # 5. InventorySetup:AI_Sauron_Fairform [0x48D00029] (preserva playbook + espada + cabelo!)
+    cur_inv = [x for x in mg.get_array(ff_inv, 0x4877A6C8) if x not in (0x6E400148, 0x6E400787)]  # remove BloodOrc; ensure no Allow_SlowMo
+    assert 0x6E400896 in cur_inv, "I_Am_Nazgul_Sauron_Fair [0x6E400896] must stay!"
+    assert 0x6E4003D5 in cur_inv, "Sauron_1HS_ElvenSwordT3 [0x6E4003D5] must stay!"
+    assert 0x6E400750 in cur_inv, "Sauron_FairForm_Hair [0x6E400750] must stay!"
+    assert mg.set_array(ff_inv, 0x4877A6C8, cur_inv)
+    assert mg.set_array(ff_inv, 0x1BD8EBAB, [0x6E4009AF])                                # FactionPlayerFollower (grunts)
+    assert mg.set_array(ff_inv, 0x9223DAD4, [0x6E4009AF])                                # FactionPlayerFollower (named)
+    if mg.has_field(ff_inv, 0x84385676):
+        hid = [x for x in mg.get_array(ff_inv, 0x84385676) if x not in (0x6E400148, 0x6E4008B0)]
+        assert mg.set_array(ff_inv, 0x84385676, hid)
+    # Garantir persistencia do cabelo e da espada apos Save/Reload
+    assert mg.set_scalar(0x6E400750, 0x9FBBB976, 1)                                      # Hair CanSaveThisItem = True
+    assert mg.set_scalar(0x6E4003D5, 0x9FBBB976, 1)                                      # Sword CanSaveThisItem = True
+
+    # 6. Tela do Exercito sem A-pose (orfaos 0-xref EXCLUSIVOS — NAO toca em Role_Banished [0x87A000EA]!)
+    ann_role = claim_orphan(0x87A0023A, "annatar")
+    mg.clone_record_from(ann_role, 0x87A00036)                                           # _Role_EmptyString
+
+    ann_ui_pred = claim_orphan(0x3C500024, "annatar")
+    mg.clone_record_from(ann_ui_pred, 0x3C500009)
+    assert mg.set_array(ann_ui_pred, 0x64303510, [0x571000D3])                           # Combat.CharacterTypeList:Nazgul
+    assert mg.set_scalar(ann_ui_pred, 0x4179DD96, ann_role)
+
+    ann_hui = claim_orphan(0x3EB000A4, "annatar")
+    mg.clone_record_from(ann_hui, 0x3EB00256)
+    assert mg.set_scalar(ann_hui, 0x2EF7AD51, mg.append_string_atom("SRN_Combat_Idle"))
+
+    ann_choice = claim_orphan(0x0E500011, "annatar")
+    mg.clone_record_from(ann_choice, 0x0E500417)
+    assert mg.set_scalar(ann_choice, 0xF6BB663F, ann_ui_pred)
+    assert mg.set_scalar(ann_choice, 0x06E938D4, ann_hui)
+    assert mg.set_scalar(ann_choice, 0x5A50498D, NONE)
+
+    ui_groups = (0x9BD00044, 0x9BD0003D, 0x9BD0003E, 0x9BD00088, 0x9BD00089)
+    for grp_ref in ui_groups:
+        cur = [x for x in mg.get_array(grp_ref, 0xA1894FC9) if x != NONE and x != ann_choice]
+        assert mg.set_array(grp_ref, 0xA1894FC9, [ann_choice] + cur)
+
+    # 7. Anel Anti-A-pose & Engajamento Agressivo (clona Nazgul_In [0x22900010, xr=3] -> 0x22900016!)
+    ann_ring_cfg = claim_orphan(0x22900016, "annatar")
+    mg.clone_record_from(ann_ring_cfg, 0x22900010)
+    assert mg.set_array(ann_ring_cfg, 0x0B1D03BD, [])                                    # remove Naz_Avoid / Bip_Idle / Bip_GameChanger_Kill_Op
+    assert mg.set_scalar(ann_ring_cfg, 0x7CC003D8, f32_word(0.0))
+
+    assert mg.set_scalar(ff_ring_pair, 0x412C9260, 0x42F00016)                           # 0to100000 (read-only! zero dead-zone < 6.5m)
+    assert mg.set_scalar(ff_ring_pair, 0xB582015B, ann_ring_cfg)
+
+    assert mg.set_scalar(ff_ccp, 0x31E9983E, 0)                                          # RequireLOSToAttack = False
+    assert mg.set_scalar(ff_ccp, 0x9078EB30, 0)
+    assert mg.set_scalar(ff_ccp, 0xB091F94C, f32_word(50.0))
+    assert mg.set_scalar(ff_ccp, 0x473CA77C, f32_word(75.0))
+    assert mg.set_scalar(ff_ccp, 0x734A3EC2, f32_word(0.05))
+    assert mg.set_scalar(ff_ccp, 0xB006EE2C, f32_word(0.02))
+    assert mg.set_scalar(ff_ccp, 0x8B30F0E4, f32_word(0.0))
+    assert mg.set_scalar(ff_ccp, 0x62EDA95B, f32_word(3500.0))                           # 35m engagement radius
+
+    # 8. Bloqueio de TransToWarForm / AnimKill em Presentations_PL [0x52C00378] (ate Showdown na Etapa 2)
+    cur_pres = mg.get_array(0x52C00378, 0xE9B632DB)
+    safe_pres = [a for a in cur_pres if a not in (0x58F03B9C, 0x58F020BA, 0x58F022A6)]
+    assert safe_pres, "Keep at least 1 safe placeholder presentation attack until Etapa 2!"
+    assert mg.set_array(0x52C00378, 0xE9B632DB, safe_pres)
+
+    # 9. Clonar AOEs/Ticks compartilhados -> ZERO fogo amigo (PlayerFollower) e ZERO trava BladeOfGaladriel!
+    ann_tick_exp = claim_orphan(0x70700028, "annatar")
+    mg.clone_record_from(ann_tick_exp, 0x707001CB)                                       # Expanding_AOE_Tick
+    ann_aoe_exp = claim_orphan(0x13300024, "annatar")
+    mg.clone_record_from(ann_aoe_exp, 0x13300039)                                        # Expanding_AOE (xr=21 -> intocado!)
+    assert mg.set_scalar(ann_aoe_exp, 0x9DB2AEF5, ann_tick_exp)
+    assert mg.set_scalar(ann_aoe_exp, 0x667502E3, align_pf)                              # ZERO friendly fire!
+
+    ann_tick_bld = claim_orphan(0x7070002C, "annatar")
+    mg.clone_record_from(ann_tick_bld, 0x70700244)                                       # Expanding_AOE_BladeDodge_Tick
+    assert mg.set_array(ann_tick_bld, 0xDD4EA5F7, [])                                    # remove BladeOfGaladriel [0x57100172]!
+    ann_aoe_bld = claim_orphan(0x13300025, "annatar")
+    mg.clone_record_from(ann_aoe_bld, 0x13300016)                                        # Expanding_AOE_BldDdg (xr=20 -> intocado!)
+    assert mg.set_scalar(ann_aoe_bld, 0x9DB2AEF5, ann_tick_bld)
+    assert mg.set_scalar(ann_aoe_bld, 0x667502E3, align_pf)                              # ZERO friendly fire!
+
+    # Repontar CADs exclusivos do FairForm para os AOEs clonados + limpar Aligned_DamageAll [0x64A00032]
+    assert mg.set_scalar(0x93201A48, 0x000D18EF, ann_aoe_exp)
+    assert mg.set_scalar(0x93201A48, 0x5921EC7F, NONE)
+    assert mg.set_scalar(0x93201A8C, 0x000D18EF, ann_aoe_bld)
+    assert mg.set_scalar(0x93201D6B, 0x000D18EF, ann_aoe_bld)
+    for tick_cad in (0x93202761, 0x93203CF7, 0x93201A08, 0x9320198A):
+        assert mg.set_scalar(tick_cad, 0x5921EC7F, NONE)                                 # remove Aligned_DamageAll!
+
+    # 10. Destravar travas de campanha no moveset (Phase2_65Pct / BrokenHoG / P0016) + cooldowns equilibrados
+    rmt_p = [p for p in mg.get_array(0x58F016F4, 0xBABC0C3C) if p not in (0xA8500111, 0xA6D0008B)]
+    assert mg.set_array(0x58F016F4, 0xBABC0C3C, rmt_p)
+    for far_atk in (0x58F02984, 0x58F026C2):
+        fp = [p for p in mg.get_array(far_atk, 0xBABC0C3C) if p != 0x90100014]
+        assert mg.set_array(far_atk, 0xBABC0C3C, fp)
+    assert mg.set_scalar(0x99600022, 0x31B676AF, mg.append_vec2_atom(10.0, 14.0))        # Expanding_AOE CD (era 0s!)
+    assert mg.set_scalar(0x99600047, 0x31B676AF, mg.append_vec2_atom(15.0, 22.0))        # RMT CD (era 30s!)
+
+    # 11. Calibragem de HP & Dano (registros EXCLUSIVOS/CLONADOS, ZERO toque em 0x6AC0009E / 0x6AC0007E / 0x6AC000F1!)
+    assert mg.set_scalar(0x32600213, 0xBDD44FBB, f32_word(55000.0))                      # BaseHealth_AI_SauronFairForm: 18k -> 55k
+
+    fd_melee = claim_orphan(0x6AC00076, "annatar")
+    mg.clone_record_from(fd_melee, 0x6AC000B4)                                           # schema flat damage
+    assert mg.set_scalar(fd_melee, 0xE53CF640, mg.append_vec2_atom(13000.0, 15000.0))
+
+    fd_magic = claim_orphan(0x6AC00084, "annatar")
+    mg.clone_record_from(fd_magic, 0x6AC000B4)
+    assert mg.set_scalar(fd_magic, 0xE53CF640, mg.append_vec2_atom(9000.0, 11500.0))
+
+    for mc in (0x93200405, 0x9320245F):                                                  # Close_F, Far_F (sword)
+        assert mg.set_scalar(mc, 0x363AEA4F, fd_melee)
+    for mgc in (0x93202468, 0x93201D6B, 0x93201A48, 0x93201A8C, 0x93202761, 0x93203CF7, 0x93201A08, 0x9320198A):
+        assert mg.set_scalar(mgc, 0x363AEA4F, fd_magic)
+
+    return {
+        "v85_bundle_lists_added": bl_added,
+        "v85_hp": 55000,
+        "v85_role": ann_role,
+        "v85_ui_pred": ann_ui_pred,
+        "v85_hui": ann_hui,
+        "v85_choice": ann_choice,
+        "v85_ring_cfg": ann_ring_cfg,
+        "v85_aoe_exp": ann_aoe_exp,
+        "v85_aoe_bld": ann_aoe_bld,
+        "v85_tick_exp": ann_tick_exp,
+        "v85_tick_bld": ann_tick_bld,
+        "v85_fd_melee": fd_melee,
+        "v85_fd_magic": fd_magic,
+        "v85_safe_pres_count": len(safe_pres),
+    }
+
+
+def patch_v86_annatar_fixes(mg: MutableGadb) -> dict[str, int]:
+    """v86 Etapa 1 Fix: Annatar (Sauron_FairForm) — 4 correcoes cirurgicas sem gastar ci=137 nem 0x00600055.
+
+    - BLOCO 1: 4 itens utilitarios de Boss em 0x48D00029 (Unbreakable, Enraged, RunsFast, SetRunSpeed) +
+      StateEffects:LegendaryTrollFX [0x04E00004] e NavMarkerType:BalrogNav [0x881001A6] em 0x851000EF.
+    - BLOCO 2: Elimina zona morta (0xA660009E -> [0..425cm]), liga Ranged_Auto [0x1420059B] (9-11.5k, CD 6-9s),
+      liga Curse_AoE real (0x08900846 read-only, tick 0x58F01BB6/0x93200BAD -> 0x6AC00084 sem 99999,
+      100% ally-safe PlayerFollower, CD 12-16s), inclui AI_Sauron_Fair_Melee [0x142004AA] (com collider+dano
+      em 0x58F02984), limpa P0016 [0x90100014] de 0x58F018E2 e clones de 0x58F03756/57, e corrige bracos
+      tortos em 0x0890358E (limpa override 0x33C0010E + troca clipe para SRN_Mace_D0_F_L_R_UD).
+    - BLOCO 3: Tela do Exercito / Retrato 3D em 0x3EB000A4 -> layer='Null', 0x1139EB86=1, 0x8736D826=0.2,
+      clipe 'Nazgul_Idle' (presente em baraddur.arch06:sauron_fairform.embb).
+    - ZERO append em ci=137 (16977), ZERO uso dos 10 slots ci=137 dc=54, ZERO toque em 0x00600055,
+      ZERO toque em BlackHand_CirclePolicy [0x70E00000] e 7/7 LOCKED_OK intocados!
+    """
+    NONE = 0xFFFFFFFF
+    align_pf = 0x64A0000B
+    ff_model = 0x851000EF
+    ff_tree = 0x21F00077
+    ff_inv = 0x48D00029
+    dmg_melee = 0x6AC00076   # v85 Annatar melee 13-15k
+    dmg_magic = 0x6AC00084   # v85 Annatar magic 9-11.5k
+
+    # ------------------------------------------------------------------
+    # BLOCO 1 — Fix VULNERAVEL (Broken) + StateEffects / NavMarker
+    # ------------------------------------------------------------------
+    boss_util_items = (
+        0x6E400AB9,  # Inventory.Item:Unbreakable
+        0x6E40097F,  # Inventory.Item:EventItem_I_Am_Enraged
+        0x6E400AD5,  # Inventory.Item:Item_Quirk_RunsFast
+        0x6E4003D7,  # Inventory.Item:Buddy_Command_SetRunSpeed
+    )
+    cur_inv = mg.get_array(ff_inv, 0x4877A6C8)
+    added_util = 0
+    for it in boss_util_items:
+        if it not in cur_inv:
+            cur_inv.append(it)
+            added_util += 1
+    assert mg.set_array(ff_inv, 0x4877A6C8, cur_inv)
+
+    assert mg.set_scalar(ff_model, 0x01E953C1, 0x04E00004)  # StateEffects:LegendaryTrollFX
+    assert mg.set_scalar(ff_model, 0x2017AF01, 0x881001A6)  # NavMarkerType:BalrogNav
+
+    # ------------------------------------------------------------------
+    # BLOCO 2 — Moveset, zona morta 2.0-3.75m, Ranged, Curse_AoE, bracos
+    # ------------------------------------------------------------------
+    # 2.1 Eliminar zona morta 2.0-3.75m em AI_Sauron_Fair_Melee_Close [0xA660009E, xr=1]
+    assert mg.set_scalar(0xA660009E, 0xC90B117D, mg.append_vec2_atom(0.0, 425.0))
+
+    # 2.2 Ranged_Auto [0x1420059B, xr=0] -> calibrar Fast/Slow CADs (eram 0.15dmg!) + CD 6-9s
+    ann_cd_ranged = claim_orphan(0x99600077, "annatar")
+    mg.clone_record_from(ann_cd_ranged, 0x99600022)
+    assert mg.set_scalar(ann_cd_ranged, 0x31B676AF, mg.append_vec2_atom(6.0, 9.0))
+
+    ann_cdp_ranged = claim_orphan(0x20E000AE, "annatar")
+    mg.clone_record_from(ann_cdp_ranged, 0x20E00014)
+    assert mg.set_scalar(ann_cdp_ranged, 0x716240D3, ann_cd_ranged)
+
+    for r_cad in (0x93202468, 0x9320063B, 0x93202C50):  # xr=1 exclusivo do FairForm
+        assert mg.set_scalar(r_cad, 0x363AEA4F, dmg_magic)
+        assert mg.set_array(r_cad, 0x2083AC7A, [ann_cd_ranged])  # count era 0 -> set_array atualiza count=1!
+    for r_atk in (0x58F037EC, 0x58F0306E, 0x58F005F4):  # xr=1 exclusivo do FairForm
+        assert mg.set_array(r_atk, 0xBABC0C3C, [0x1360016C, ann_cdp_ranged])
+    for r_node in (0x1420059B, 0x14200413, 0x14200414, 0x1420028D):
+        if mg.has_field(r_node, 0x190951BF):
+            assert mg.set_scalar(r_node, 0x190951BF, 0)
+
+    # 2.3 Curse_AoE real (100% ally-safe, 9-11.5k, CD 12-16s, ZERO ci=137 gasto!)
+    #     - Tick 0x58F01BB6 -> CAD 0x93200BAD [xr=1]: remove TEMP_DMG_FORM_99999Dmg_FLAT e Aligned_DamageAll
+    assert mg.set_scalar(0x93200BAD, 0x363AEA4F, dmg_magic)
+    assert mg.set_scalar(0x93200BAD, 0x5921EC7F, NONE)
+    #     - AOE 0x1330010B [xr=0]: PlayerFollower + somente tick de Orcs [0x707000F9] (ZERO fogo amigo em Player/aliados!)
+    assert mg.set_scalar(0x1330010B, 0x667502E3, align_pf)
+    assert mg.set_array(0x1330010B, 0x9DB2AEF5, [0x707000F9])
+
+    ann_cd_curse = claim_orphan(0x9960007E, "annatar")
+    mg.clone_record_from(ann_cd_curse, 0x99600022)
+    assert mg.set_scalar(ann_cd_curse, 0x31B676AF, mg.append_vec2_atom(12.0, 16.0))
+
+    ann_cdp_curse = claim_orphan(0x20E000A1, "annatar")
+    mg.clone_record_from(ann_cdp_curse, 0x20E00014)
+    assert mg.set_scalar(ann_cdp_curse, 0x716240D3, ann_cd_curse)
+
+    ann_cad_curse = claim_orphan(0x93200587, "annatar")
+    mg.clone_record_from(ann_cad_curse, 0x93201D6B)
+    assert mg.set_scalar(ann_cad_curse, 0x000D18EF, 0x1330010B)
+    assert mg.set_scalar(ann_cad_curse, 0x5921EC7F, NONE)
+    assert mg.set_scalar(ann_cad_curse, 0x2083AC7A, ann_cd_curse)
+    assert mg.set_scalar(ann_cad_curse, 0x363AEA4F, dmg_magic)
+    assert mg.set_scalar(ann_cad_curse, 0xB1B44A0F, NONE)
+
+    ann_post_curse = claim_orphan(0x0BA0042D, "annatar")
+    mg.clone_record_from(ann_post_curse, 0x0BA01D0D)
+    assert mg.set_scalar(ann_post_curse, 0x0D605824, NONE)  # nao concede item de transicao de campanha!
+
+    ann_aid_curse = claim_orphan(0x896002E3, "annatar")
+    mg.clone_record_from(ann_aid_curse, 0x89603EE4)
+
+    ann_pred_curse = claim_orphan(0x2C900090, "annatar")
+    mg.clone_record_from(ann_pred_curse, 0x2C90328A)
+
+    ann_atk_curse = claim_orphan(0x58F0006D, "annatar")
+    mg.clone_record_from(ann_atk_curse, 0x58F0385C)
+    assert mg.set_array(ann_atk_curse, 0xA7FE524E, [0x08900846])  # Nazgul_Sauron_Curse_AoE (read-only! 0 ci=137)
+    assert mg.set_array(ann_atk_curse, 0x8A2BA672, [ann_cad_curse])
+    assert mg.set_array(ann_atk_curse, 0xF5F56F2A, [ann_post_curse])
+    assert mg.set_array(ann_atk_curse, 0x96078A9A, [ann_aid_curse])
+    assert mg.set_array(ann_atk_curse, 0xF6BB663F, [ann_pred_curse])
+    assert mg.set_array(ann_atk_curse, 0xBABC0C3C, [ann_cdp_curse, 0x13600008])
+
+    ann_pool_curse = claim_orphan(0x52C000A7, "annatar")
+    mg.clone_record_from(ann_pool_curse, 0x52C0001D)
+    assert mg.set_array(ann_pool_curse, 0xE9B632DB, [ann_atk_curse])
+
+    ann_node_curse = claim_orphan(0x14200110, "annatar")
+    mg.clone_record_from(ann_node_curse, 0x142000A4)
+    assert mg.set_array(ann_node_curse, 0xE6A2E99F, [ann_pool_curse])
+    assert mg.set_scalar(ann_node_curse, 0x190951BF, 0)
+
+    # 2.4 Variedade melee + Far_GetThere com collider/dano + limpar P0016 [0x90100014]
+    #     - 0x58F018E2 [xr=1]
+    p_cc = [p for p in mg.get_array(0x58F018E2, 0xBABC0C3C) if p != 0x90100014]
+    assert mg.set_array(0x58F018E2, 0xBABC0C3C, p_cc)
+    #     - 0x58F03756 [xr=2] & 0x58F03757 [xr=2]: clonar para orfaos 0-xref, originais intocados!
+    ann_rmt_win_b = claim_orphan(0x58F00911, "annatar")
+    mg.clone_record_from(ann_rmt_win_b, 0x58F03756)
+    p_wb = [p for p in mg.get_array(ann_rmt_win_b, 0xBABC0C3C) if p != 0x90100014]
+    assert mg.set_array(ann_rmt_win_b, 0xBABC0C3C, p_wb)
+
+    ann_rmt_win_f = claim_orphan(0x58F0091D, "annatar")
+    mg.clone_record_from(ann_rmt_win_f, 0x58F03757)
+    p_wf = [p for p in mg.get_array(ann_rmt_win_f, 0xBABC0C3C) if p != 0x90100014]
+    assert mg.set_array(ann_rmt_win_f, 0xBABC0C3C, p_wf)
+
+    rmt_pool = mg.get_array(0x52C00266, 0xE9B632DB)
+    new_rmt_pool = [
+        ann_rmt_win_b if x == 0x58F03756 else (ann_rmt_win_f if x == 0x58F03757 else x)
+        for x in rmt_pool
+    ]
+    assert mg.set_array(0x52C00266, 0xE9B632DB, new_rmt_pool)
+
+    #     - 0x58F02984 (Far_GetThere, xr=1): substituir CAD 0x93203822 (DmgForm_ZERO/sem collider) por clone de 0x9320245F (AI_OrcInf_Sword + 13-15k)
+    ann_cad_fgt = claim_orphan(0x9320063C, "annatar")
+    mg.clone_record_from(ann_cad_fgt, 0x9320245F)
+    assert mg.set_scalar(ann_cad_fgt, 0x363AEA4F, dmg_melee)
+    assert mg.set_scalar(ann_cad_fgt, 0x3EA03C4E, 0x6660001E)  # mantem AI_Nazgul_Melee_Teleport
+    assert mg.set_array(0x58F02984, 0x8A2BA672, [ann_cad_fgt])
+    for m_node in (0x142004AA, 0x14200493):
+        if mg.has_field(m_node, 0x190951BF):
+            assert mg.set_scalar(m_node, 0x190951BF, 0)
+
+    #     - Adicionar Ranged_Auto, Curse_AoE e Melee_Far em Combat.Tree:AI_Sauron_FairForm [0x21F00077].0xC016C081
+    cur_nodes = mg.get_array(ff_tree, 0xC016C081)
+    for add_n in (0x1420059B, ann_node_curse, 0x142004AA):
+        if add_n not in cur_nodes:
+            cur_nodes.append(add_n)
+    assert mg.set_array(ff_tree, 0xC016C081, cur_nodes)
+
+    # 2.5 Corrigir bracos dobrados/tortos em 0x58F035AA -> 0x0890358E [xr=1]
+    #     - Limpa override compartilhado 0x33C0010E (deixa 0x33C0010E 100% intocado!)
+    #     - Troca clipe de Nazgul_Melee_Light_Close_F_Longer para SRN_Mace_D0_F_L_R_UD (nao-sync nativo em sauron_fairform.embb)
+    assert mg.set_scalar(0x0890358E, 0xD84FE95E, NONE)
+    assert mg.set_scalar(0x0890358E, 0x87B8EE23, mg.append_string_atom("SRN_Mace_D0_F_L_R_UD"))
+
+    # ------------------------------------------------------------------
+    # BLOCO 3 — Fix A-pose na Tela do Exercito e Retrato 3D de Cerco
+    # ------------------------------------------------------------------
+    # Padrao exato de Simple_Nazgul_Idle [0x3EB002C5] / Nazgul_Twins_Idle_L [0x3EB002E8]
+    # (clone de 0x3EB002C5 no orfao exclusivo 0x3EB000A4 -> layer='Null', 0x1139EB86=1, 0x8736D826=0.2)
+    ann_hui = 0x3EB000A4
+    mg.clone_record_from(ann_hui, 0x3EB002C5)
+    assert mg.set_scalar(ann_hui, 0x2EF7AD51, mg.append_string_atom("Nazgul_Idle"))
+    assert mg.set_scalar(ann_hui, 0xBC3FB732, mg.append_string_atom("Null"))
+    assert mg.set_scalar(ann_hui, 0x1139EB86, 1)
+    assert mg.set_scalar(ann_hui, 0x8736D826, f32_word(0.2))
+    assert mg.set_scalar(ann_hui, 0xE1EB8FE9, NONE)  # sem randomizacao Orc!
+
+    return {
+        "v86_added_boss_util_items": added_util,
+        "v86_melee_close_cm": 425,
+        "v86_cd_ranged": ann_cd_ranged,
+        "v86_cdp_ranged": ann_cdp_ranged,
+        "v86_cd_curse": ann_cd_curse,
+        "v86_cdp_curse": ann_cdp_curse,
+        "v86_cad_curse": ann_cad_curse,
+        "v86_post_curse": ann_post_curse,
+        "v86_aid_curse": ann_aid_curse,
+        "v86_pred_curse": ann_pred_curse,
+        "v86_atk_curse": ann_atk_curse,
+        "v86_pool_curse": ann_pool_curse,
+        "v86_node_curse": ann_node_curse,
+        "v86_rmt_win_b": ann_rmt_win_b,
+        "v86_rmt_win_f": ann_rmt_win_f,
+        "v86_cad_fgt": ann_cad_fgt,
+        "v86_tree_node_count": len(cur_nodes),
+        "v86_ui_anim": "Nazgul_Idle/Null",
+    }
+
+
+def patch_v87_annatar_fairform_rig_safe_fix(mg: MutableGadb) -> dict[str, int]:
+    """v87 Rig-Safe Fix: Annatar (Sauron_FairForm) — 100% compativel com sauronfairform_base.skel / blackcaptain.bvr.
+
+    - 1. Restaura 0x58F035AA -> 0x0890358E [xr=1] para CHUNK[20] (169 ossos):
+         'Nazgul_Melee_Light_Close_F_Longer' + override 0x33C0010E (read-only, intocado!).
+         Mantem 0xA660009E=[0..425cm], 4 itens utilitarios, LegendaryTrollFX/BalrogNav,
+         Ranged_Auto [0x1420059B], Melee_Far [0x142004AA] e P0016 limpo.
+    - 2. Desarma Curse_AoE de transicao:
+         - Limpa 0x0BA0042D.0x3FBF8876 (Combat.MeleeFX:Sauron_Transition -> NONE, fim do clarao laranja!).
+         - Reponta 0x58F0006D.0xA7FE524E para AnimDef read-only existente 0x08901812
+           ('Nazgul_ArPharazon_Curse_AoE_Decimate_Faster', CHUNK[20], 169 ossos, ZERO BUFFTRANS!).
+           Mantem 0x14200110 ativo em 0x21F00077.0xC016C081 (ally-safe 0x1330010B, 9-11.5k, CD 12-16s).
+    - 3. Fix A-pose no Ecra do Exercito em 0x3EB000A4:
+         Mantem layer='Null', 0x1139EB86=1, 0x8736D826=0.2, 0xE1EB8FE9=NONE e troca o clipe
+         para 'Naz_Gen_Combat_Idle' (CHUNK[18], 161 ossos, confirmado em blackcaptain.bvr!).
+    - ZERO append em ci=137 (16977), ZERO uso dos 10 slots ci=137 dc=54, ZERO toque em 0x00600055,
+      ZERO edicao em registros compartilhados e 7/7 LOCKED_OK intocados!
+    """
+    NONE = 0xFFFFFFFF
+
+    # 1. Restaurar 0x0890358E [xr=1] para CHUNK[20] (169 ossos) sem editar 0x33C0010E
+    assert mg.set_scalar(0x0890358E, 0x87B8EE23, mg.append_string_atom("Nazgul_Melee_Light_Close_F_Longer"))
+    assert mg.set_scalar(0x0890358E, 0xD84FE95E, 0x33C0010E)
+
+    # 2. Desarmar Curse_AoE de transicao (PostData exclusivo 0x0BA0042D + AnimDef read-only 0x08901812)
+    assert mg.set_scalar(0x0BA0042D, 0x3FBF8876, NONE)           # remove Combat.MeleeFX:Sauron_Transition
+    assert mg.set_array(0x58F0006D, 0xA7FE524E, [0x08901812])    # Nazgul_ArPharazon_Curse_AoE_Decimate_Faster (read-only!)
+
+    # 3. Tela do Exercito / Retrato 3D em 0x3EB000A4 -> Naz_Gen_Combat_Idle (CHUNK[18] / blackcaptain.bvr)
+    assert mg.set_scalar(0x3EB000A4, 0x2EF7AD51, mg.append_string_atom("Naz_Gen_Combat_Idle"))
+    assert mg.set_scalar(0x3EB000A4, 0xBC3FB732, mg.append_string_atom("Null"))
+    assert mg.set_scalar(0x3EB000A4, 0x1139EB86, 1)
+    assert mg.set_scalar(0x3EB000A4, 0x8736D826, f32_word(0.2))
+    assert mg.set_scalar(0x3EB000A4, 0xE1EB8FE9, NONE)
+
+    return {
+        "v87_close_f_clip": "Nazgul_Melee_Light_Close_F_Longer+0x33C0010E",
+        "v87_curse_fx_cleared": 1,
+        "v87_curse_anim_ro": 0x08901812,
+        "v87_ui_anim": "Naz_Gen_Combat_Idle/Null",
+    }
+
+
+def patch_v88_annatar_complete(mg: MutableGadb) -> dict[str, object]:
+    """v88: Complete Annatar (Sauron_FairForm) — Combat 50/50 + Cleave + 13 PT-BR Voices + 5-Clip Showdown.
+
+    - ZERO append in ci=137 (16977); ZERO touch to 0x58F00105 -> 0x08904250.
+    - Uses ONLY 5 of 10 reserved ci=137 dc=54 slots (leaving last 5 untouched/free!).
+    - ZERO edit to any shared record (0x23100013, 0x23100016, 0x5900004A, 0x4F300015, etc.).
+    - Keeps ALL 7 sealed bosses LOCKED_OK (balrog, witchking, isildur, sisters, suladan, helm, sauron_warform).
+    """
+    NONE = 0xFFFFFFFF
+
+    # ------------------------------------------------------------------
+    # BLOCO 1 — COMBATE 50/50 + CLEAVE MULTI-ALVO ALLY-SAFE
+    # ------------------------------------------------------------------
+    # 1.1 Ranges exclusivos (xr=1 verificados em v87)
+    assert mg.set_scalar(0xA660009E, 0xC90B117D, mg.append_vec2_atom(0.0, 220.0))    # Melee_Close
+    assert mg.set_scalar(0xA660011B, 0xC90B117D, mg.append_vec2_atom(200.0, 650.0))  # Melee_Far / Far_GetThere
+    assert mg.set_scalar(0xA660000F, 0xC90B117D, mg.append_vec2_atom(0.0, 3500.0))   # Expanding_AOE + Curse_AoE
+    assert mg.set_scalar(0xA660026C, 0xC90B117D, mg.append_vec2_atom(450.0, 3500.0)) # Ranged_Auto
+
+    # 1.2 Cleave collider exclusivo nos 3 orfaos livres (0x23100010, 0x59000051, 0x4F30001C)
+    #     Receita War Form (0x23100016 + 0x5900004A + 0x4F300015 read-only!), r=260 cm, cone=180 deg
+    ann_sc = claim_orphan(0x59000051, "annatar")
+    mg.clone_record_from(ann_sc, 0x5900004A)
+    assert mg.set_scalar(ann_sc, 0x4FC25CAA, f32_word(260.0))
+
+    ann_col_aoe = claim_orphan(0x4F30001C, "annatar")
+    mg.clone_record_from(ann_col_aoe, 0x4F300015)
+    assert mg.set_scalar(ann_col_aoe, 0x4FC25CAA, f32_word(260.0))
+    assert mg.set_scalar(ann_col_aoe, 0x9B056413, f32_word(180.0))
+
+    ann_col = claim_orphan(0x23100010, "annatar")
+    mg.clone_record_from(ann_col, 0x23100016)
+    assert mg.set_scalar(ann_col, 0xEAD37544, 1)
+    assert mg.set_array(ann_col, 0xD04E69BA, [ann_sc])
+    assert mg.set_array(ann_col, 0x5DA752C9, [ann_col_aoe])
+    assert mg.set_scalar(ann_col, 0x8586E6CE, 1)
+    assert mg.set_scalar(ann_col, 0x6C1EDF28, 1)
+    assert mg.set_scalar(ann_col, 0xBDB708AD, f32_word(5.0))
+    assert mg.set_scalar(ann_col, 0x655B8285, 1)
+
+    for cad in (0x93200405, 0x9320245F, 0x9320063C):
+        assert mg.set_array(cad, 0x60588577, [ann_col])
+        assert mg.set_scalar(cad, 0xE1F66389, f32_word(180.0))
+        assert mg.set_scalar(cad, 0x0CB7F208, mg.append_vec2_atom(0.0, 260.0))
+        if mg.has_field(cad, 0xBA508A9B):
+            assert mg.set_scalar(cad, 0xBA508A9B, 3)
+
+    # 1.3 Cooldowns exclusivos do Annatar (ritmo 50/50)
+    assert mg.set_scalar(0x99600022, 0x31B676AF, mg.append_vec2_atom(4.5, 6.0))  # Expanding_AOE
+    assert mg.set_scalar(0x9960007E, 0x31B676AF, mg.append_vec2_atom(7.0, 9.5))  # Curse_AoE
+    assert mg.set_scalar(0x99600077, 0x31B676AF, mg.append_vec2_atom(4.0, 6.0))  # Ranged_Auto
+
+    # 1.4 Remover 0x58F01D72 (P0016) dos pools exclusivos de Ranged_Auto (xr=4 todos Annatar-only)
+    stripped_1d72 = 0
+    for pr in (0x52C00221, 0x52C0042E, 0x52C005F4):
+        atks = [x for x in mg.get_array(pr, 0xE9B632DB) if x != NONE]
+        new_atks = [x for x in atks if x != 0x58F01D72]
+        assert len(new_atks) == len(atks) - 1 and len(new_atks) >= 1, f"Unexpected pool 0x{pr:08X}: {atks}"
+        assert mg.set_array(pr, 0xE9B632DB, new_atks)
+        stripped_1d72 += 1
+
+    # 1.5 Reordenar Combat.Tree:AI_Sauron_FairForm [0x21F00077].0xC016C081
+    #     Expanding_AOE [0x142000A4] e Curse_AoE [0x14200110] ANTES de Melee_Close [0x14200189]
+    nodes = [x for x in mg.get_array(0x21F00077, 0xC016C081) if x != NONE]
+    for must in (0x142000A4, 0x14200110, 0x14200189):
+        assert must in nodes, f"Missing node 0x{must:08X} in 0x21F00077"
+    reordered = [n for n in nodes if n not in (0x142000A4, 0x14200110)]
+    close_idx = reordered.index(0x14200189)
+    reordered[close_idx:close_idx] = [0x142000A4, 0x14200110]
+    assert mg.set_array(0x21F00077, 0xC016C081, reordered)
+
+    # ------------------------------------------------------------------
+    # BLOCO 2 — 13 VOZES PT-BR (owner=7) + SHOWDOWN / FIGHT PIT (5 CLIPES)
+    # ------------------------------------------------------------------
+    ann_vo_atoms_13 = [
+        8396840,  # dx_Fi01_220a_010_Sauron
+        8136304,  # dx_Fi01_220a_020_Sauron
+        7879924,  # dx_Fi01_220a_030_Sauron
+        8298156,  # dx_Fi01_220a_040_Sauron
+        8041084,  # dx_Fi01_220a_050_Sauron
+        8456208,  # dx_Fi01_220a_060_Sauron
+        8196216,  # dx_Fi01_220a_070_Sauron
+        7993740,  # dx_Fi01_220e_010_Sauron
+        8407980,  # dx_Fi01_220e_020_Sauron
+        8144516,  # dx_Fi01_220e_030_Sauron
+        7972824,  # dx_Fi01_220f_020_Sauron ("Eu nao sirvo!")
+        8358612,  # dx_Fi01_220g_040_Sauron ("Ajoelha-te!")
+        8103280,  # dx_Fi01_220g_050_Sauron ("Estas sozinho na escuridao!")
+    ]
+
+    base_conds = [
+        0x306007B2, 0x306008D7, 0x3060033B, 0x30600018,
+        0x3060089D, 0x306006ED, 0x306005AA, 0x30600991,
+    ]
+    ann_vo_act006 = 0x00600055  # ultimo Combat.Action.AudioKey livre (xr=0)
+    ann_vo_key    = claim_orphan(0xA6E00008, "annatar")  # wld_fire_lantern_day (dc=1, unique, 0-xref -> kVoiceKeyNames[11], owner=7)
+    ann_vo_on_hk  = claim_orphan(0xA0D00227, "annatar")
+    ann_vo_on_act = claim_orphan(0x849001F7, "annatar")
+    ann_vo_on_dlg = claim_orphan(0x8EB00A7D, "annatar")  # dx_pr_sh_OriginRole188_NoBody (owner=7 in kModDlgEvents)
+    ann_vo_c_hk   = claim_orphan(0xA0D00228, "annatar")
+    ann_vo_c_act  = claim_orphan(0x84900678, "annatar")
+    ann_vo_c_dlg  = claim_orphan(0x8EB00C57, "annatar")  # dx_n_cbt_AbilityAgility_ALT (owner=7 in kModDlgEvents)
+
+    # Online bucket (14s CD, 45m dist, 13 PT-BR lines)
+    mg.clone_record_from(ann_vo_on_dlg, 0x8EB00A63)
+    assert mg.set_array(ann_vo_on_dlg, 0x320EF441, list(ann_vo_atoms_13))
+    assert mg.set_scalar(ann_vo_on_dlg, 0x4CED6E3A, f32_word(14.0))
+    assert mg.set_scalar(ann_vo_on_dlg, 0x4712593B, f32_word(45.0))
+    assert mg.set_scalar(ann_vo_on_dlg, 0xC927856F, f32_word(45.0))
+    assert mg.set_scalar(ann_vo_on_dlg, 0xC0EFBE12, 1)
+
+    mg.clone_record_from(ann_vo_on_act, 0x849010A7)
+    assert mg.set_scalar(ann_vo_on_act, 0x55D509E8, ann_vo_on_dlg)
+
+    mg.clone_record_from(ann_vo_on_hk, 0xA0D0011C)
+    assert mg.set_scalar(ann_vo_on_hk, 0x0B1D03BD, ann_vo_on_act)
+    assert mg.set_array(ann_vo_on_hk, 0x2CBF6390, base_conds + [0x306006DA, 0x306003E8])
+
+    # Campaign bucket (5s CD, 45m dist, 13 PT-BR lines, no shared limiter)
+    mg.clone_record_from(ann_vo_c_dlg, 0x8EB00A63)
+    assert mg.set_array(ann_vo_c_dlg, 0x320EF441, list(ann_vo_atoms_13))
+    assert mg.set_scalar(ann_vo_c_dlg, 0x4CED6E3A, f32_word(5.0))
+    assert mg.set_scalar(ann_vo_c_dlg, 0x4712593B, f32_word(45.0))
+    assert mg.set_scalar(ann_vo_c_dlg, 0xC927856F, f32_word(45.0))
+    assert mg.set_scalar(ann_vo_c_dlg, 0xC0EFBE12, 1)
+    if mg.has_field(ann_vo_c_dlg, 0x587ADED5):
+        assert mg.set_scalar(ann_vo_c_dlg, 0x587ADED5, NONE)
+
+    mg.clone_record_from(ann_vo_c_act, 0x849010A7)
+    assert mg.set_scalar(ann_vo_c_act, 0x55D509E8, ann_vo_c_dlg)
+
+    mg.clone_record_from(ann_vo_c_hk, 0xA0D00339)
+    assert mg.set_scalar(ann_vo_c_hk, 0x0B1D03BD, ann_vo_c_act)
+    assert mg.set_array(ann_vo_c_hk, 0x2CBF6390, base_conds + [0x30600B74])
+
+    mg.clone_record_from(ann_vo_key, 0xA6E00B57)
+    assert mg.set_array(ann_vo_key, 0x4EA9AD00, [ann_vo_on_hk, ann_vo_c_hk])
+    assert mg.set_scalar(ann_vo_act006, 0x6FEC1731, ann_vo_key)
+
+    # Wire 0x00600055 onto Annatar's main attacks (Expanding_AOE, Curse_AoE, Ranged_Auto, Melee_Close, Melee_Far)
+    ann_vo_atks = (0x58F0385C, 0x58F0006D, 0x58F0306E, 0x58F005F4, 0x58F037EC, 0x58F035AA, 0x58F02984)
+    vo_atks_wired = 0
+    for atk_r in ann_vo_atks:
+        cur_a = [x for x in mg.get_array(atk_r, 0x019C59D3) if x != NONE]
+        if ann_vo_act006 not in cur_a:
+            cur_a.append(ann_vo_act006)
+            assert mg.set_array(atk_r, 0x019C59D3, cur_a)
+            vo_atks_wired += 1
+
+    # 2.2 Showdown / Fight Pit (5 clipes seguros de 169/161 ossos; usa 5 de 10 slots ci=137 dc=54!)
+    pres_atom = mg.append_string_atom("Presentation")
+    b_04 = f32_word(0.4)
+    b_00 = f32_word(0.0)
+    ann_showdown_specs = (
+        (0x58F00950, 0x08900884, "Naz_Isildur_Taunt_Long"),
+        (0x58F0095F, 0x08900E95, "Naz_Isildur_Taunt_Short"),
+        (0x58F009CE, 0x089015BD, "Naz_Gen_Ranged_Attack_F_12_SwordCast"),
+        (0x58F009CF, 0x08901E05, "Nazgul_ArPharazon_Curse_AoE_Decimate_Faster"),
+        (0x58F00A1A, 0x08901FEA, "Naz_SaurFair_RangedThrow"),
+    )
+    for _atk_id, dst_ad, clip_name in ann_showdown_specs:
+        claim_orphan(dst_ad, "annatar")
+        mg.clone_record_from(dst_ad, 0x08900EFC)  # dc=54 clean Presentation AD template
+        assert mg.set_scalar(dst_ad, 0x87B8EE23, mg.append_string_atom(clip_name))
+        assert mg.set_scalar(dst_ad, 0xF304610B, pres_atom)
+        assert mg.set_scalar(dst_ad, 0x3B8F5733, b_04)
+        assert mg.set_scalar(dst_ad, 0x41EE9F8B, b_00)
+
+    ann_f5 = claim_orphan(0x0BA006C7, "annatar")
+    mg.clone_record_from(ann_f5, 0x0BA039ED)
+    assert mg.set_scalar(ann_f5, 0x42C9D8AF, 1)
+    assert mg.set_scalar(ann_f5, 0xFD71EF03, 0xA6E02814)
+
+    wk_toa_pred = 0x9E80004D  # read-only reuse (TOA == 0x9DF00002)
+    ann_new_atks: list[int] = []
+    for atk_id, dst_ad, _clip_name in ann_showdown_specs:
+        atk = claim_orphan(atk_id, "annatar")
+        mg.clone_record_from(atk, 0x58F041B0)
+        assert mg.set_array(atk, 0xA7FE524E, [dst_ad])
+        assert mg.set_array(atk, 0xBABC0C3C, [wk_toa_pred])
+        assert mg.set_array(atk, 0x9E5ECDBE, [0x0C90030D])  # AI_Bip_Presentation
+        assert mg.set_array(atk, 0x02A91C5B, [0x9D400014])  # ActiveShowdownGiven_Distance
+        assert mg.set_array(atk, 0xCB52D163, [0x68300000])  # CanBeHitByProjectiles:No
+        assert mg.set_array(atk, 0x019C59D3, [0x74700000])  # ClearAllDOTBuffs:Clear
+        assert mg.set_array(atk, 0xF5F56F2A, [ann_f5])
+        ann_new_atks.append(atk)
+
+    # Substituir conteudo de Sauron_FairForm_Presentations_PL [0x52C00378] (exclusivo xr=1)
+    mg.clone_record_from(0x52C00378, 0x52C0054A)
+    assert mg.set_array(0x52C00378, 0xE9B632DB, list(ann_new_atks))
+    assert mg.set_scalar(0x1420041E, 0x2306F985, 1)
+    assert mg.set_scalar(0x1420041E, 0x190951BF, 1)
+    assert mg.set_array(0x1420041E, 0xE6A2E99F, [0x52C00378])
+
+    # Conditions: Source_IsSauronFairForm (v89 FIX: 0x278001D8 limpo CharacterModel; 0x27800001 100% vanilla!)
+    # + expandir !Source_IsShowdownNazgul [0x27800051] -> 9 boss models
+    STR_WITCHKING = 1819756
+    STR_ISILDUR = 501020
+    STR_SULADAN = 504024
+    STR_HELM = 503816
+    STR_TWIN_1 = 503840
+    STR_TWIN_2 = 503860
+    STR_BALROG = 123388
+    STR_SAURON_WF = 735156
+    STR_SAURON_FF = 738684  # verified exact existing pool atom b'Sauron_FairForm'
+
+    gc_ann = claim_orphan(0x278001D8, "annatar")  # v89: clean 0-xref CharacterModel orphan (v48c+v88=0 refs)
+    mg.clone_record_from(gc_ann, 0x27800000)      # clone War Form GC (CharacterModel native schema)
+    assert mg.set_array(gc_ann, 0x94E7CD80, [STR_SAURON_FF])
+
+    cond_ann = claim_orphan(0x30600025, "annatar")
+    mg.clone_record_from(cond_ann, 0x3060043E)
+    assert mg.set_scalar(cond_ann, 0xF9408122, gc_ann)
+
+    assert mg.set_array(0x27800051, 0x94E7CD80, [
+        STR_WITCHKING, STR_ISILDUR, STR_SULADAN, STR_HELM,
+        STR_TWIN_1, STR_TWIN_2, STR_BALROG, STR_SAURON_WF, STR_SAURON_FF,
+    ])
+
+    # Dedicated silent Showdown AudioHook.Action -> trigger 0x8EB0360D (dx_Fi01_220a_010_Sauron, NOT in WarForm's 13!)
+    ann_dlg_act = claim_orphan(0x84900690, "annatar")
+    mg.clone_record_from(ann_dlg_act, 0x84904184)
+    assert mg.set_scalar(ann_dlg_act, 0x55D509E8, 0x8EB0360D)
+    assert mg.set_scalar(ann_dlg_act, 0x6E80C73A, b_00)
+    assert mg.set_scalar(ann_dlg_act, 0xB6EEBB3C, b_00)
+
+    ann_anim_hook = claim_orphan(0xA0D00229, "annatar")
+    mg.clone_record_from(ann_anim_hook, 0xA0D041B1)
+    assert mg.set_array(ann_anim_hook, 0x2CBF6390, [cond_ann])
+    assert mg.set_scalar(ann_anim_hook, 0x0B1D03BD, 0x8490021C)
+
+    ann_dlg_hook = claim_orphan(0xA0D0022A, "annatar")
+    mg.clone_record_from(ann_dlg_hook, 0xA0D041B1)
+    assert mg.set_array(ann_dlg_hook, 0x2CBF6390, [cond_ann])
+    assert mg.set_scalar(ann_dlg_hook, 0x0B1D03BD, ann_dlg_act)
+
+    # Insert 0xA0D00229 right after 0xA0D00000 (War Form) in all 42 Campaign PR_* keys
+    pr_anim_keys_all = (
+        0xA6E014E4, 0xA6E01C98, 0xA6E013E1, 0xA6E0304A,
+        0xA6E002C3, 0xA6E0038B, 0xA6E0432C, 0xA6E00F89,
+        0xA6E0079F, 0xA6E02663, 0xA6E00996, 0xA6E04817,
+        0xA6E00BA8, 0xA6E01242, 0xA6E0165B, 0xA6E015E6,
+        0xA6E01422, 0xA6E02887, 0xA6E00FFC, 0xA6E02AE2,
+        0xA6E002AA, 0xA6E00E70, 0xA6E042D5, 0xA6E021CB,
+        0xA6E01F81, 0xA6E03A11, 0xA6E03D90, 0xA6E041E5,
+        0xA6E00693, 0xA6E037E5, 0xA6E02174, 0xA6E045FB,
+        0xA6E000DA, 0xA6E01526, 0xA6E042FD, 0xA6E02274,
+        0xA6E03B81, 0xA6E0277C, 0xA6E03D32, 0xA6E02FC2,
+        0xA6E02286, 0xA6E03A22,
+    )
+    pr_anim_added = 0
+    for kref in pr_anim_keys_all:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != ann_anim_hook]
+        assert 0xA0D00000 in hooks, f"Missing 0xA0D00000 on PR key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D00000) + 1, ann_anim_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+        pr_anim_added += 1
+
+    # Insert 0xA0D0022A right after 0xA0D00001 (War Form) in all 29 Campaign PR_Dialog_* keys
+    pr_dlg_keys = (
+        0xA6E02C3C, 0xA6E00FE0, 0xA6E032D8, 0xA6E03F11,
+        0xA6E04249, 0xA6E02517, 0xA6E01358, 0xA6E036AB,
+        0xA6E00933, 0xA6E00915, 0xA6E0031D, 0xA6E03A58,
+        0xA6E02413, 0xA6E03159, 0xA6E046E5,
+        0xA6E02A7E, 0xA6E020A4, 0xA6E020A5, 0xA6E030EC,
+        0xA6E03C30, 0xA6E01112, 0xA6E01113,
+        0xA6E03A53, 0xA6E041A5, 0xA6E03344, 0xA6E028D3,
+        0xA6E03A98, 0xA6E01A02, 0xA6E029B5,
+    )
+    pr_dlg_added = 0
+    for kref in pr_dlg_keys:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != ann_dlg_hook]
+        assert 0xA0D00001 in hooks, f"Missing 0xA0D00001 on PR_Dialog key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D00001) + 1, ann_dlg_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+        pr_dlg_added += 1
+
+    # Combatant2_DialogEnd cut on the 4 Annatar lines NOT already aligned by v82
+    ann_extra_dlgs = (0x8EB0360D, 0x8EB01C1C, 0x8EB01328, 0x8EB03C00)
+    f1100 = f32_word(1100.0)
+    empty_atom = 76
+    for dref in ann_extra_dlgs:
+        assert mg.set_scalar(dref, 0x867E6D63, 1), f"0x867E6D63 failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x96D5312C, 1), f"0x96D5312C failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x77495903, 1), f"0x77495903 failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x4712593B, f1100), f"0x4712593B failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0xC927856F, f1100), f"0xC927856F failed on 0x{dref:08X}"
+        assert mg.set_scalar(dref, 0x5338B2FB, empty_atom), f"0x5338B2FB failed on 0x{dref:08X}"
+
+    return {
+        "v88_cleave_col": hex(ann_col),
+        "v88_stripped_1d72": stripped_1d72,
+        "v88_vo_key": hex(ann_vo_key),
+        "v88_vo_on_dlg": hex(ann_vo_on_dlg),
+        "v88_vo_c_dlg": hex(ann_vo_c_dlg),
+        "v88_vo_atks_wired": vo_atks_wired,
+        "v88_showdown_pool": len(ann_new_atks),
+        "v88_pr_anim_added": pr_anim_added,
+        "v88_pr_dlg_added": pr_dlg_added,
+        "v88_extra_dlgs_aligned": len(ann_extra_dlgs),
+        "v88_gc_ann": hex(gc_ann),
+    }
+
+
+def patch_v89_annatar_final_polish(mg: MutableGadb) -> dict[str, object]:
+    """v89: Final Annatar combat polish (~70% Expanding_AOE Fire Ring, anti-interrupt, continuous AtkAdv anim,
+    Melee_Close short CD, Curse_AoE deprioritized) while keeping Showdown (0x278001D8), 13 PT-BR voices,
+    cleave collider, all 7 locked bosses, ci=137=16977, and 5 free dc=54 slots intact!
+    """
+    NONE = 0xFFFFFFFF
+
+    # 1. Expanding_AOE [0x58F0385C / 0x93201D6B]: CD 1.8-2.5s + anti-interrupt/super-armor (xr=1)
+    assert mg.set_scalar(0x99600022, 0x31B676AF, mg.append_vec2_atom(1.8, 2.5))
+    assert mg.set_scalar(0x93201D6B, 0xFB4D75E1, NONE)  # remove AI_Bip_Sauron_Fair_CancelAndAttack [0x1110000C]
+    assert mg.set_scalar(0x93201D6B, 0x61652833, 1)     # match AtkAdv / Melee_Close anti-interrupt flag
+    exp_cats = [x for x in mg.get_array(0x58F0385C, 0x9E5ECDBE) if x != NONE]
+    if 0x0C9000A4 not in exp_cats:
+        exp_cats.append(0x0C9000A4)  # AI_Bip_HoG_Immune_KD_Recoil (read-only ref!)
+    assert mg.set_array(0x58F0385C, 0x9E5ECDBE, exp_cats)
+
+    # 2. Fix empty AtkAdv AnimDef [0x089030AB, xr=1] on 0x58F01DA8 so Annatar never snaps to idle mid-ring!
+    #    Uses verified 169-bone BUFFTRANS=False clip 'Nazgul_ArPharazon_Curse_AoE_Decimate_Faster'.
+    #    (NEVER uses Nazgul_Sauron_Curse_AoE [0x08900846] which contains BUFFTRANS!)
+    assert mg.set_scalar(0x089030AB, 0x87B8EE23, mg.append_string_atom("Nazgul_ArPharazon_Curse_AoE_Decimate_Faster"))
+
+    # 3. Melee_Close [0x58F035AA / 0x93200405]: exclusive short CD 1.5-2.0s via 0-xref orphans
+    ann_cd_melee = claim_orphan(0x99600063, "annatar")
+    mg.clone_record_from(ann_cd_melee, 0x99600022)
+    assert mg.set_scalar(ann_cd_melee, 0x31B676AF, mg.append_vec2_atom(1.5, 2.0))
+
+    ann_cdp_melee = claim_orphan(0x20E0008D, "annatar")
+    mg.clone_record_from(ann_cdp_melee, 0x20E00014)
+    assert mg.set_scalar(ann_cdp_melee, 0x716240D3, ann_cd_melee)
+
+    assert mg.set_scalar(0x93200405, 0x2083AC7A, ann_cd_melee)
+    mc_preds = [x for x in mg.get_array(0x58F035AA, 0xBABC0C3C) if x != NONE]
+    if ann_cdp_melee not in mc_preds:
+        mc_preds.append(ann_cdp_melee)
+    assert mg.set_array(0x58F035AA, 0xBABC0C3C, mc_preds)
+
+    # 4. Curse_AoE [0x14200110 / 0x9960007E]: CD 12.0-16.0s & move AFTER Melee_Close in 0x21F00077.0xC016C081
+    assert mg.set_scalar(0x9960007E, 0x31B676AF, mg.append_vec2_atom(12.0, 16.0))
+    nodes = [x for x in mg.get_array(0x21F00077, 0xC016C081) if x != NONE]
+    for must in (0x142000A4, 0x14200189, 0x14200110):
+        assert must in nodes, f"Missing node 0x{must:08X} in 0x21F00077"
+    reordered = [n for n in nodes if n not in (0x142000A4, 0x14200189, 0x14200110)]
+    # Insert right after RMT_Attacks (index 3) so exact priority is: Expanding_AOE -> Melee_Close -> Curse_AoE
+    rmt_idx = reordered.index(0x14200254)
+    reordered[rmt_idx + 1 : rmt_idx + 1] = [0x142000A4, 0x14200189, 0x14200110]
+    assert mg.set_array(0x21F00077, 0xC016C081, reordered)
+
+    return {
+        "v89_exp_cd": "1.8-2.5s",
+        "v89_exp_cancel_cleared": 1,
+        "v89_exp_super_armor": 1,
+        "v89_atkadv_clip": "Nazgul_ArPharazon_Curse_AoE_Decimate_Faster",
+        "v89_melee_cd_orphan": hex(ann_cd_melee),
+        "v89_melee_cdp_orphan": hex(ann_cdp_melee),
+        "v89_curse_cd": "12.0-16.0s",
+        "v89_tree_priority": "Expanding_AOE->Melee_Close->Curse_AoE",
+    }
+
+
+def patch_v90_baranor_stage1(mg: MutableGadb) -> dict[str, object]:
+    """v90 Etapa 1: Baranor (Gondorian_Baranor [0x851000A5], 95 ossos, <0.1 MB) — base segura e leve.
+
+    - Preload Server.NPCBundle:Baranor [0x1170003A] em todos os 27 NPCBundleLists (incl. World_Common_Load).
+    - Clona AI_Gondorian_Baranor [0x21F00069] -> [0x21F000DF] (0-xref _Base_AI_Gondorian_Named)
+      e AI.CharacterTypes:Gondorian_Baranor [0x4020002F] -> [0x40200017] (0-xref Family_Hallas)
+      para deixar Minas Ithil / GP_Baranor / PrisPost_Human_CutFree intactos.
+    - Persistencia no Save: CanBecomeFactionMember=1, XPSetup=Orc, Off/Def Rate (espelhados de GP_Serka).
+    - HP calibrado via clone exclusivo 0x32600002 (4500.0 -> 18000.0) em InventorySetup [0x48D00021].
+    - Pose limpa na Tela do Exercito com Role_Unkillable_Merc [0x87A00333] (0-xref) + UI_Orc_pr1_Inf_Idle_Subtle_A.
+    - ZERO toque em 0x27800051, 0x27800001, 0x58F00105->0x08904250, ci=137 (16977), 5 slots dc=54 livres, PR_* ou 8 locks!
+    """
+    NONE = 0xFFFFFFFF
+    align_pf = 0x64A0000B
+
+    bar_model = 0x851000A5
+    bar_bundle = 0x1170003A
+    bar_inv = 0x48D00021
+    bar_tree_src = 0x21F00069
+    bar_ct_src = 0x4020002F
+
+    # 1. Preload global em todos os 27 regional/siege NPCBundleLists (incl. World_Common_Load [0x84200065])
+    bundle_lists_27 = (
+        0x84200065, 0x84200084, 0x8420007E, 0x8420004E, 0x84200053, 0x84200075,
+        0x84200078, 0x84200002, 0x8420006A, 0x84200070, 0x84200017, 0x84200048,
+        0x84200047, 0x84200046, 0x8420005B, 0x84200039, 0x84200006, 0x84200010,
+        0x84200072, 0x84200056, 0x84200069, 0x84200037, 0x84200083, 0x84200003,
+        0x8420005F, 0x84200063, 0x84200041,
+    )
+    bl_added = 0
+    for bl_ref in bundle_lists_27:
+        bl = mg.get_array(bl_ref, 0x7AB8B862)
+        if bar_bundle not in bl:
+            bl.append(bar_bundle)
+            assert mg.set_array(bl_ref, 0x7AB8B862, bl), f"Failed to update bundle list 0x{bl_ref:08X}"
+            bl_added += 1
+
+    # 2. Clonar Combat.Tree [0x21F00069] -> orfao 0-xref [0x21F000DF] (_Base_AI_Gondorian_Named, dc=138==138)
+    bar_tree = claim_orphan(0x21F000DF, "baranor")
+    mg.clone_record_from(bar_tree, bar_tree_src)
+    assert mg.set_scalar(bar_tree, 0x745C1217, 1)           # CanBecomeFactionMember = True
+    assert mg.set_scalar(bar_tree, 0xACDEB7B3, 0x6480006C)  # AI.Template:Gondorian_Baranor
+    assert mg.set_scalar(bar_tree, 0xB515B665, 0x2F500000)  # Combat.XPSetup:Orc
+    assert mg.set_scalar(bar_tree, 0xC65536F9, 0x35200114)  # Assault_Capture_Off_Rate (GP_Serka)
+    assert mg.set_scalar(bar_tree, 0xCA514967, 0x35200234)  # Assault_Capture_Def_Rate (GP_Serka)
+
+    # 3. Clonar AI.CharacterTypes [0x4020002F] -> orfao 0-xref [0x40200017] (Family_Hallas, dc=62==62)
+    bar_ct = claim_orphan(0x40200017, "baranor")
+    mg.clone_record_from(bar_ct, bar_ct_src)
+    assert mg.set_scalar(bar_ct, 0x667502E3, align_pf)      # PlayerFollower
+    assert mg.set_scalar(bar_ct, 0x8EC536BC, align_pf)      # PlayerFollower
+    assert mg.set_scalar(bar_ct, 0xCC2E3F45, 0x64A00024)    # WraithInfight
+    assert mg.set_scalar(bar_ct, 0xC2F8DFB5, 0x64A00025)    # Branded
+
+    # 4. HP calibrado (4500.0 -> 18000.0 flat) via clone 0-xref [0x32600002] (dc=4==4)
+    bar_hp = claim_orphan(0x32600002, "baranor")
+    mg.clone_record_from(bar_hp, 0x32600025)                # BaseHealth_AI_Gondorian_Named
+    assert mg.set_scalar(bar_hp, 0xBDD44FBB, f32_word(18000.0))
+    cur_stats = mg.get_array(bar_inv, 0x88679579)
+    new_stats = [bar_hp if x == 0x32600025 else x for x in cur_stats]
+    assert bar_hp in new_stats, "0x32600025 not found in InventorySetup:AI_Gondorian_Baranor!"
+    assert mg.set_array(bar_inv, 0x88679579, new_stats)
+
+    # 5. Atualizar Character.Models:Gondorian_Baranor [0x851000A5] apontando para clones exclusivos
+    assert mg.set_scalar(bar_model, 0x55ED7AB2, bar_tree)
+    assert mg.set_scalar(bar_model, 0x64A6C5C3, bar_ct)
+    assert mg.set_scalar(bar_model, 0x588838FB, NONE)       # clear BorderMember_Follower NavMarker override
+    assert mg.set_scalar(bar_model, 0x2814F9A6, mg.append_string_atom("App_Name_Baranor"))
+    assert mg.set_scalar(bar_model, 0x23E1C880, 0)          # reciprocal aggro
+
+    # 6. Faction.Role [0x87A00333] (0-xref Role_Unkillable_Merc -> _Role_EmptyString, dc=29==29)
+    bar_role = claim_orphan(0x87A00333, "baranor")
+    mg.clone_record_from(bar_role, 0x87A00036)              # _Role_EmptyString
+
+    # 7. Tela do Exercito sem A-pose (orfaos 0-xref exclusivos, dc exato!)
+    bar_ui_pred = claim_orphan(0x3C500028, "baranor")
+    mg.clone_record_from(bar_ui_pred, 0x3C500009)
+    assert mg.set_array(bar_ui_pred, 0x64303510, [0x571000D7])  # Combat.CharacterTypeList:Gondorian_Only
+    assert mg.set_scalar(bar_ui_pred, 0x4179DD96, bar_role)
+
+    bar_hui = claim_orphan(0x3EB000FD, "baranor")
+    mg.clone_record_from(bar_hui, 0x3EB00256)
+    assert mg.set_scalar(bar_hui, 0x2EF7AD51, mg.append_string_atom("UI_Orc_pr1_Inf_Idle_Subtle_A"))
+
+    bar_choice = claim_orphan(0x0E500014, "baranor")
+    mg.clone_record_from(bar_choice, 0x0E500417)
+    assert mg.set_scalar(bar_choice, 0xF6BB663F, bar_ui_pred)
+    assert mg.set_scalar(bar_choice, 0x06E938D4, bar_hui)
+    assert mg.set_scalar(bar_choice, 0x5A50498D, NONE)
+
+    ui_groups = (0x9BD00044, 0x9BD0003D, 0x9BD0003E, 0x9BD00088, 0x9BD00089)
+    for grp_ref in ui_groups:
+        cur = [x for x in mg.get_array(grp_ref, 0xA1894FC9) if x != NONE and x != bar_choice]
+        assert mg.set_array(grp_ref, 0xA1894FC9, [bar_choice] + cur)
+
+    return {
+        "v90_bar_bundle_lists_added": bl_added,
+        "v90_bar_tree": f"0x{bar_tree:08X}",
+        "v90_bar_ct": f"0x{bar_ct:08X}",
+        "v90_bar_hp_ref": f"0x{bar_hp:08X}",
+        "v90_bar_hp_flat": 18000.0,
+        "v90_bar_role": f"0x{bar_role:08X}",
+    }
+
+
+def patch_v91_baranor_stage2(mg: MutableGadb) -> dict[str, object]:
+    """v91 Etapa 2: Baranor (Gondorian_Baranor [0x851000A5]) — Balanceamento, Fight Pit, Instakills, Balefire & Cerco Online.
+
+    100% em clones 0-xref exclusivos (ZERO edicao em registros compartilhados, ZERO unlock nos 8 chefes selados):
+    - HP 18000 -> 70000 flat (0x32600002).
+    - BaseDmg_M 105 -> 8000 flat (clone 0x326001C9 -> 0x32600003) e BaseDmg_R 66 -> 5500 flat (0x326001CA -> 0x32600004).
+    - CCP_Infantry [0x7F20002F] -> clone 0x7F200027 (RequireLOSToAttack=0, CD 3.0s->0.25s, raio 20m->35m, pesos altos).
+    - BlockCounter [0x3AA0000C] -> clone 0x3AA00006 (5.0 -> 22.0 via 0x6D200113);
+      RecoilCounter [0x3AA0000B] -> clone 0x3AA0000D (8.0 -> 20.0 via 0x6D20021F).
+    - Instakill frequente: PoolPred 0x989001C4 -> 0x98900039 (0.15 -> 0.85 via 0x6D200274),
+      Pool 0x52C001A2 -> 0x52C0007E, Node 0x142001A0 -> 0x14200165 + Bip_Bip_Instakill (0x142002F8 / 0x142000F8).
+    - Granada de fogo ally-safe: Bip_ThrowGrenade_Fire_Epic [0x58F03B78] -> 0x58F00A24,
+      CAD 0x9320360D -> 0x93200571 (PlayerFollower 0x64A0000B, CD 0x9960006D = 15-20s),
+      Pool 0x52C004C7 -> 0x52C000AD, Node 0x142004D4 -> 0x142001D5.
+    - Cerco Online em 0x40200017 / 0x851000A5: planner=0x83100003, alert=Balrog, percep=0x62D00003,
+      threat=Spirit, align1=Orc_FactionA (alinhado aos 7 chefes), posAct=Monsters.
+    - Preserva ci=137=16977, 0x58F00105->0x08904250, 0x27800001 vanilla, 5x dc=54 livres, 0x27800051=9 e 8/8 LOCKED_OK!
+    """
+    align_pf = 0x64A0000B
+    bar_model = 0x851000A5
+    bar_tree = 0x21F000DF
+    bar_ct = 0x40200017
+    bar_inv = 0x48D00021
+
+    # 1. HP = 70000.0 flat (orfao exclusivo da v90)
+    assert mg.set_scalar(0x32600002, 0xBDD44FBB, f32_word(70000.0))
+
+    # 2. Clonar BaseDmg_Idril_M -> 0x32600003 (8000.0) & BaseDmg_Idril_R -> 0x32600004 (5500.0)
+    bar_dmg_m = claim_orphan(0x32600003, "baranor")
+    mg.clone_record_from(bar_dmg_m, 0x326001C9)
+    assert mg.set_scalar(bar_dmg_m, 0xBDD44FBB, f32_word(8000.0))
+
+    bar_dmg_r = claim_orphan(0x32600004, "baranor")
+    mg.clone_record_from(bar_dmg_r, 0x326001CA)
+    assert mg.set_scalar(bar_dmg_r, 0xBDD44FBB, f32_word(5500.0))
+
+    cur_stats = mg.get_array(bar_inv, 0x88679579)
+    new_stats = [bar_dmg_m if x == 0x326001C9 else (bar_dmg_r if x == 0x326001CA else x) for x in cur_stats]
+    assert bar_dmg_m in new_stats and bar_dmg_r in new_stats, "Failed to swap BaseDmg clones in 0x48D00021"
+    assert mg.set_array(bar_inv, 0x88679579, new_stats)
+
+    # 3. CCP agressivo para Fight Pit (clone 0x7F20002F -> 0x7F200027, dc=21)
+    bar_ccp = claim_orphan(0x7F200027, "baranor")
+    mg.clone_record_from(bar_ccp, 0x7F20002F)
+    assert mg.set_scalar(bar_ccp, 0x31E9983E, 0)                  # RequireLOSToAttack = False
+    assert mg.set_scalar(bar_ccp, 0x734A3EC2, f32_word(1.6))      # weight boost (0.7 -> 1.6)
+    assert mg.set_scalar(bar_ccp, 0xB006EE2C, f32_word(2.8))      # weight boost (1.5 -> 2.8)
+    assert mg.set_scalar(bar_ccp, 0x8B30F0E4, f32_word(0.25))     # global delay (3.0 -> 0.25s)
+    assert mg.set_scalar(bar_ccp, 0x62EDA95B, f32_word(3500.0))   # 20m -> 35m engagement radius
+    assert mg.set_scalar(bar_tree, 0x82279A03, bar_ccp)
+
+    # 4. Alta taxa de bloqueio & contra-ataque (clones exclusivos dc=11 / dc=3)
+    blk_val = claim_orphan(0x6D200113, "baranor")
+    mg.clone_record_from(blk_val, 0x6D200FD1)
+    assert mg.set_scalar(blk_val, 0x0A9F2D31, f32_word(22.0))     # 5.0 -> 22.0
+    bar_blk = claim_orphan(0x3AA00006, "baranor")
+    mg.clone_record_from(bar_blk, 0x3AA0000C)
+    assert mg.set_array(bar_blk, 0x1044A656, [blk_val])
+
+    rec_val = claim_orphan(0x6D20021F, "baranor")
+    mg.clone_record_from(rec_val, 0x6D2011A0)
+    assert mg.set_scalar(rec_val, 0x0A9F2D31, f32_word(20.0))     # 8.0 -> 20.0
+    bar_rec = claim_orphan(0x3AA0000D, "baranor")
+    mg.clone_record_from(bar_rec, 0x3AA0000B)
+    assert mg.set_array(bar_rec, 0x1044A656, [rec_val])
+
+    assert mg.set_scalar(bar_tree, 0x308F091F, bar_blk)
+    assert mg.set_scalar(bar_tree, 0x9C6644DA, bar_rec)
+
+    # 5. Finalizacoes / Instakills muito mais frequentes (0.15 -> 0.85, + Bip_Bip_Instakill Cap vs Cap!)
+    ik_wt = claim_orphan(0x6D200274, "baranor")
+    mg.clone_record_from(ik_wt, 0x6D2010D3)
+    assert mg.set_scalar(ik_wt, 0x0A9F2D31, f32_word(0.85))       # 15% -> 85%
+    ik_pred = claim_orphan(0x98900039, "baranor")
+    mg.clone_record_from(ik_pred, 0x989001C4)
+    assert mg.set_array(ik_pred, 0x5CD1372C, [ik_wt])
+    ik_pool = claim_orphan(0x52C0007E, "baranor")
+    mg.clone_record_from(ik_pool, 0x52C001A2)
+    assert mg.set_array(ik_pool, 0xF6BB663F, [ik_pred])
+    ik_node = claim_orphan(0x14200165, "baranor")
+    mg.clone_record_from(ik_node, 0x142001A0)
+    assert mg.set_array(ik_node, 0xE6A2E99F, [ik_pool])
+
+    # 6. Granada de fogo ally-safe (PlayerFollower, CD 15-20s — zero fogo amigo!)
+    gren_cd = claim_orphan(0x9960006D, "baranor")
+    mg.clone_record_from(gren_cd, 0x99600034)                     # AI_Trait_Epic_ThrowGrenade (dc=6)
+    assert mg.set_scalar(gren_cd, 0x31B676AF, mg.append_vec2_atom(15.0, 20.0))
+
+    gren_cad = claim_orphan(0x93200571, "baranor")
+    mg.clone_record_from(gren_cad, 0x9320360D)                    # Bip_ThrowGrenade_Fire_Epic CAD (dc=132)
+    assert mg.set_scalar(gren_cad, 0x5921EC7F, align_pf)          # Orc_FactionA -> PlayerFollower (ZERO friendly fire!)
+    assert mg.set_scalar(gren_cad, 0x2083AC7A, gren_cd)
+
+    gren_atk = claim_orphan(0x58F00A24, "baranor")
+    mg.clone_record_from(gren_atk, 0x58F03B78)                    # Bip_ThrowGrenade_Fire_Epic (dc=21)
+    assert mg.set_array(gren_atk, 0x8A2BA672, [gren_cad])
+
+    gren_pool = claim_orphan(0x52C000AD, "baranor")
+    mg.clone_record_from(gren_pool, 0x52C004C7)                   # AI_Bip_ThrowGrenade_Epic (dc=2)
+    assert mg.set_array(gren_pool, 0xE9B632DB, [gren_atk])
+
+    gren_node = claim_orphan(0x142001D5, "baranor")
+    mg.clone_record_from(gren_node, 0x142004D4)                   # AI_Bip_ThrowGrenade_Special (dc=17)
+    assert mg.set_array(gren_node, 0xE6A2E99F, [gren_pool])
+
+    # Atualizar nos de ataque em 0x21F000DF: substituir 0x142001A0->ik_node e adicionar Bip_Bip_Instakill + gren_node
+    cur_nodes = mg.get_array(bar_tree, 0xC016C081)
+    new_nodes = [ik_node if n == 0x142001A0 else n for n in cur_nodes]
+    for extra in (0x142002F8, 0x142000F8, gren_node):
+        if extra not in new_nodes:
+            # Inserir logo antes de AI_Gondorian_MeleeAttacks (0x142000C7) para prioridade boa!
+            try:
+                idx_m = new_nodes.index(0x142000C7)
+                new_nodes.insert(idx_m, extra)
+            except ValueError:
+                new_nodes.append(extra)
+    assert mg.set_array(bar_tree, 0xC016C081, new_nodes)
+
+    # 7. Cerco Online / Engajamento (alinhado aos 7 chefes que funcionam no Cerco!)
+    assert mg.set_scalar(bar_ct, 0x3945DDB7, 0x83100003)          # clean biped planner
+    assert mg.set_scalar(bar_ct, 0xFF4D88B6, 0x04800008)          # Alertness.Profile:Balrog (read-only)
+    assert mg.set_scalar(bar_ct, 0x7F3C2CF5, 0x62D00003)          # AI.Perception (read-only)
+    assert mg.set_scalar(bar_ct, 0x666EC69C, 0x5A400013)          # ThreatPicker:Spirit (read-only)
+    assert mg.set_scalar(bar_ct, 0x667502E3, 0x64A00019)          # Orc_FactionA (slot 1 matches all 7 working bosses)
+    assert mg.set_scalar(bar_ct, 0x8EC536BC, align_pf)            # PlayerFollower (slot 2)
+    assert mg.set_scalar(bar_model, 0x8731DD42, 0x47700000)       # PossibleActionSettings:Monsters
+
+    return {
+        "v91_bar_hp": 70000.0,
+        "v91_bar_dmg_m": f"0x{bar_dmg_m:08X}=8000",
+        "v91_bar_dmg_r": f"0x{bar_dmg_r:08X}=5500",
+        "v91_bar_ccp": f"0x{bar_ccp:08X}",
+        "v91_bar_blk": f"0x{bar_blk:08X}(22)",
+        "v91_bar_rec": f"0x{bar_rec:08X}(20)",
+        "v91_bar_ik_node": f"0x{ik_node:08X}(0.85)",
+        "v91_bar_gren_node": f"0x{gren_node:08X}(PF,15-20s)",
+    }
+
+
+def patch_v92_baranor_polish(mg: MutableGadb) -> dict[str, object]:
+    """v92 Etapa 2 Polimento: Baranor (Gondorian_Baranor [0x851000A5]).
+
+    100% em clones 0-xref exclusivos (ou clones ja pertencentes ao Baranor na v90/v91):
+    - ZERO alteracao em 0x70E00006, 0x9960005E, 0x20E00037, 0xA6600050, 0x58F036FE/FF,
+      0x52C004C6, 0x186000E9, 0x8920001F, 0x133000E8, 0x58F02D1D, 0x58F036E6,
+      0x93203C99, 0xA6600093, 0x98900116, 0x76F00000, 0x27800001, 0x27800051.
+    - Agressividade & Defesa:
+      * 0x3AA00006 (BlockCounter t=3): 22.0 -> 1.5
+      * 0x3AA0000D (RecoilCounter t=6): 20.0 -> 2.0
+      * 0x7F200027 (Baranor CCP): delays 1.6/2.8/0.25 -> 0.05/0.02/0.0 (espelha WK/Sauron!)
+      * 0x48D00021: adiciona CounterBlock_1 (0x6E400C3B), CounterBlock_2 (0x6E400C3C) e Item_Immune_Poison (0x6E400397).
+      * NOTA: ci=1806 (CombatCirclePolicy) e ci=1665 (CombatCirclePolicyEntry) tem 0 orfaos 0-xref livres,
+        e 0 Combat.Tree vanilla usam CirclePolicy=None com CCP!=None; logo 0x70E00006 permanece intocado.
+    - Finalizacoes frequentes (Grunts + Capitaes):
+      * cd_ik 0x99600065 (clone 0x9960005E): [1.5, 2.5]s; cdp_ik 0x20E00095 (clone 0x20E00037)
+      * dist_ik 0xA6600003 (clone 0xA6600050): [0.0, 300.0]cm (3.0m); distp_ik 0x13600042 (clone 0x1360002C)
+      * 6 clones Grunt (KD B/F/L/R + Standing B/F) mantendo DmgForm_All_Instakill
+      * 2 clones Capitao Standing (sem Named_Enemy excluded, ADs clonados c/ DmgForm_AI_Idril_Melee ~8k!)
+      * Clone Bip_Bip_IK_GetYouThere_NamVsNam (sem P0017_IsNotPlayerFollower nem Named_Enemy atacante)
+    - Bomba de Fogo 100% ally-safe (7m-25m, peso 1.5, sem Epic_ThrowGrenade_Fire, CD 15-20s):
+      * Cadeia completa clonada em PlayerFollower (0x64A0000B) e sem Bypass_PLBar_Shield (0x0C900480):
+        Item -> RWD -> Sticky -> AOE -> Ticks -> Attacks -> ADs.
+    """
+    align_pf = 0x64A0000B
+    bar_tree = 0x21F000DF
+    bar_inv = 0x48D00021
+    cat_bypass_bar = 0x0C900480
+    pred_named_excl = 0x6A80003B
+    pred_not_pf = 0x90E0000F
+    pred_att_named = 0xA850017B
+    pred_epic_gren = 0xA850007E
+    pred_old_gren_cd = 0x20E00023
+    pred_old_gren_dist = 0x13600052
+    pred_old_ik_cd = 0x20E00037
+    pred_old_ik_dist = 0x1360002C
+
+    # 1. Agressividade & Defesa (clones exclusivos ja pertencentes ao Baranor)
+    assert mg.set_scalar(0x6D200113, 0x0A9F2D31, f32_word(1.5))      # BlockCounter: 22.0 -> 1.5
+    assert mg.set_scalar(0x6D20021F, 0x0A9F2D31, f32_word(2.0))      # RecoilCounter: 20.0 -> 2.0
+    assert mg.set_scalar(0x7F200027, 0x734A3EC2, f32_word(0.05))     # min attack delay (espelha WK/Sauron)
+    assert mg.set_scalar(0x7F200027, 0xB006EE2C, f32_word(0.02))     # max attack delay (espelha WK/Sauron)
+    assert mg.set_scalar(0x7F200027, 0x8B30F0E4, f32_word(0.0))      # global delay 0.25 -> 0.0
+    assert mg.set_scalar(0x7F200027, 0x62EDA95B, f32_word(3500.0))   # 35m radius
+    assert mg.set_scalar(0x7F200027, 0x31E9983E, 0)                  # RequireLOSToAttack = False
+
+    # CounterBlock_1 (0x6E400C3B), CounterBlock_2 (0x6E400C3C) e Item_Immune_Poison (0x6E400397)
+    for inv_field in (0x4877A6C8, 0x84385676):
+        cur_items = mg.get_array(bar_inv, inv_field)
+        changed = False
+        for it in (0x6E400C3B, 0x6E400C3C, 0x6E400397):
+            if it not in cur_items:
+                cur_items.append(it)
+                changed = True
+        if changed:
+            assert mg.set_array(bar_inv, inv_field, cur_items)
+
+    # 2. Finalizacoes frequentes (Cooldown 1.5-2.5s + Alcance 3.0m)
+    cd_ik = claim_orphan(0x99600065, "baranor")
+    mg.clone_record_from(cd_ik, 0x9960005E)
+    assert mg.set_scalar(cd_ik, 0x31B676AF, mg.append_vec2_atom(1.5, 2.5))
+
+    cdp_ik = claim_orphan(0x20E00095, "baranor")
+    mg.clone_record_from(cdp_ik, 0x20E00037)
+    assert mg.set_scalar(cdp_ik, 0x716240D3, cd_ik)
+
+    dist_ik = claim_orphan(0xA6600003, "baranor")
+    mg.clone_record_from(dist_ik, 0xA6600050)
+    assert mg.set_scalar(dist_ik, 0xC90B117D, mg.append_vec2_atom(0.0, 300.0))
+
+    distp_ik = claim_orphan(0x13600042, "baranor")
+    mg.clone_record_from(distp_ik, 0x1360002C)
+    assert mg.set_scalar(distp_ik, 0xC90B117D, dist_ik)
+
+    # 6 clones Grunt (KD B/F/L/R + Standing B/F)
+    grunt_ik_specs = [
+        (0x58F00039, 0x58F00A3F),
+        (0x58F0003A, 0x58F00A91),
+        (0x58F0003B, 0x58F00A94),
+        (0x58F0003C, 0x58F00AA1),
+        (0x58F036FE, 0x58F00AEB),
+        (0x58F036FF, 0x58F00AEC),
+    ]
+    ik_pool_atks = []
+    for src_a, dst_a in grunt_ik_specs:
+        c_a = claim_orphan(dst_a, "baranor")
+        mg.clone_record_from(c_a, src_a)
+        preds = [cdp_ik if p == pred_old_ik_cd else (distp_ik if p == pred_old_ik_dist else p) for p in mg.get_array(c_a, 0xBABC0C3C)]
+        assert mg.set_array(c_a, 0xBABC0C3C, preds)
+        ik_pool_atks.append(c_a)
+
+    # 2 clones Capitao Standing (sem Named_Enemy excluded; AD clonado com DmgForm_AI_Idril_Melee ~8k!)
+    cap_ik_specs = [
+        (0x58F036FE, 0x58F00AFF, 0x93200FC3, 0x93200691),
+        (0x58F036FF, 0x58F00B09, 0x932029BA, 0x9320074D),
+    ]
+    for src_a, dst_a, src_ad, dst_ad in cap_ik_specs:
+        c_ad = claim_orphan(dst_ad, "baranor")
+        mg.clone_record_from(c_ad, src_ad)
+        assert mg.set_scalar(c_ad, 0x363AEA4F, 0x6AC00146)  # DmgForm_AI_Idril_Melee (~8.000 flat)
+        assert mg.set_scalar(c_ad, 0x2083AC7A, cd_ik)
+
+        c_a = claim_orphan(dst_a, "baranor")
+        mg.clone_record_from(c_a, src_a)
+        preds = [
+            cdp_ik if p == pred_old_ik_cd else (distp_ik if p == pred_old_ik_dist else p)
+            for p in mg.get_array(c_a, 0xBABC0C3C)
+            if p != pred_named_excl
+        ]
+        assert pred_named_excl not in preds
+        assert mg.set_array(c_a, 0xBABC0C3C, preds)
+        assert mg.set_array(c_a, 0x8A2BA672, [c_ad])
+        ik_pool_atks.append(c_a)
+
+    assert mg.set_array(0x52C0007E, 0xE9B632DB, ik_pool_atks)
+
+    # Clone Bip_Bip_IK_GetYouThere_NamVsNam (sem P0017_IsNotPlayerFollower nem Named_Enemy atacante)
+    bb_src_dst = [
+        (0x58F00771, 0x58F00B57),
+        (0x58F01018, 0x58F00BA6),
+        (0x58F03386, 0x58F00BB6),
+        (0x58F02C9B, 0x58F00BB7),
+        (0x58F00EB2, 0x58F00BCF),
+    ]
+    bb_atks = []
+    for src_a, dst_a in bb_src_dst:
+        c_a = claim_orphan(dst_a, "baranor")
+        mg.clone_record_from(c_a, src_a)
+        preds = [p for p in mg.get_array(c_a, 0xBABC0C3C) if p not in (pred_not_pf, pred_att_named)]
+        assert pred_not_pf not in preds and pred_att_named not in preds
+        assert mg.set_array(c_a, 0xBABC0C3C, preds)
+        bb_atks.append(c_a)
+
+    bb_pred = claim_orphan(0x98900058, "baranor")
+    mg.clone_record_from(bb_pred, 0x98900331)
+    assert mg.set_scalar(bb_pred, 0xA582699F, 0xFFFFFFFF)  # remover Named_Enemy incluido no atacante
+
+    bb_pool = claim_orphan(0x52C000A3, "baranor")
+    mg.clone_record_from(bb_pool, 0x52C004C6)
+    assert mg.set_array(bb_pool, 0xF6BB663F, [bb_pred])
+    assert mg.set_array(bb_pool, 0xE9B632DB, bb_atks)
+
+    bb_node = claim_orphan(0x142001E3, "baranor")
+    mg.clone_record_from(bb_node, 0x142002F8)
+    assert mg.set_array(bb_node, 0xE6A2E99F, [bb_pool])
+
+    cur_nodes = mg.get_array(bar_tree, 0xC016C081)
+    new_nodes = [bb_node if n == 0x142002F8 else n for n in cur_nodes]
+    assert bb_node in new_nodes
+    assert mg.set_array(bar_tree, 0xC016C081, new_nodes)
+
+    # 3. Bomba de Fogo 100% ally-safe (7m-25m, peso 1.5, sem Epic_ThrowGrenade_Fire, CD 15-20s)
+    gren_dist = claim_orphan(0xA660001F, "baranor")
+    mg.clone_record_from(gren_dist, 0xA6600093)
+    assert mg.set_scalar(gren_dist, 0xC90B117D, mg.append_vec2_atom(700.0, 2500.0))
+
+    gren_distp = claim_orphan(0x13600043, "baranor")
+    mg.clone_record_from(gren_distp, 0x13600052)
+    assert mg.set_scalar(gren_distp, 0xC90B117D, gren_dist)
+
+    gren_cdp = claim_orphan(0x20E0009C, "baranor")
+    mg.clone_record_from(gren_cdp, 0x20E00023)
+    assert mg.set_scalar(gren_cdp, 0x716240D3, 0x9960006D)  # CD exclusivo 15-20s da v91
+
+    gren_wt = claim_orphan(0x6D2002AB, "baranor")
+    mg.clone_record_from(gren_wt, 0x6D200CFE)
+    assert mg.set_scalar(gren_wt, 0x0A9F2D31, f32_word(1.5))
+
+    gren_ppred = claim_orphan(0x989000A6, "baranor")
+    mg.clone_record_from(gren_ppred, 0x98900116)
+    assert mg.set_array(gren_ppred, 0x5CD1372C, [gren_wt])
+    assert mg.set_array(0x52C000AD, 0xF6BB663F, [gren_ppred])
+
+    gren_exp_ad = claim_orphan(0x932009B1, "baranor")
+    mg.clone_record_from(gren_exp_ad, 0x932005BC)
+    assert mg.set_scalar(gren_exp_ad, 0x5921EC7F, align_pf)
+
+    gren_exp_atk = claim_orphan(0x58F00BD5, "baranor")
+    mg.clone_record_from(gren_exp_atk, 0x58F02D1D)
+    assert mg.set_array(gren_exp_atk, 0x8A2BA672, [gren_exp_ad])
+    exp_cats = [c for c in mg.get_array(gren_exp_atk, 0x9E5ECDBE) if c != cat_bypass_bar]
+    assert cat_bypass_bar not in exp_cats
+    assert mg.set_array(gren_exp_atk, 0x9E5ECDBE, exp_cats)
+
+    gren_gnd_ad = claim_orphan(0x932009C0, "baranor")
+    mg.clone_record_from(gren_gnd_ad, 0x93203C99)
+    assert mg.set_scalar(gren_gnd_ad, 0x5921EC7F, align_pf)
+
+    gren_gnd_atk = claim_orphan(0x58F00BEF, "baranor")
+    mg.clone_record_from(gren_gnd_atk, 0x58F036E6)
+    assert mg.set_array(gren_gnd_atk, 0x8A2BA672, [gren_gnd_ad])
+    gnd_cats = [c for c in mg.get_array(gren_gnd_atk, 0x9E5ECDBE) if c != cat_bypass_bar]
+    assert cat_bypass_bar not in gnd_cats
+    assert mg.set_array(gren_gnd_atk, 0x9E5ECDBE, gnd_cats)
+
+    gren_t_exp = claim_orphan(0x70700174, "baranor")
+    mg.clone_record_from(gren_t_exp, 0x70700173)
+    assert mg.set_scalar(gren_t_exp, 0x4B301C78, gren_exp_atk)
+
+    gren_t_fx = claim_orphan(0x70700211, "baranor")
+    mg.clone_record_from(gren_t_fx, 0x7070020E)
+    assert mg.set_scalar(gren_t_fx, 0x4B301C78, gren_gnd_atk)
+
+    gren_t_tk = claim_orphan(0x70700282, "baranor")
+    mg.clone_record_from(gren_t_tk, 0x707000A5)
+    assert mg.set_scalar(gren_t_tk, 0x4B301C78, gren_gnd_atk)
+
+    gren_aoe = claim_orphan(0x1330002B, "baranor")
+    mg.clone_record_from(gren_aoe, 0x133000E8)
+    assert mg.set_scalar(gren_aoe, 0x667502E3, align_pf)
+    assert mg.set_array(gren_aoe, 0x9DB2AEF5, [gren_t_exp, gren_t_fx, gren_t_tk, gren_t_tk, gren_t_tk, gren_t_tk, gren_t_tk])
+
+    gren_sticky = claim_orphan(0x89200005, "baranor")
+    mg.clone_record_from(gren_sticky, 0x8920001F)
+    assert mg.set_scalar(gren_sticky, 0x000D18EF, gren_aoe)
+
+    gren_rwd = claim_orphan(0x18600069, "baranor")
+    mg.clone_record_from(gren_rwd, 0x186000E9)
+    assert mg.set_scalar(gren_rwd, 0x4BB56664, gren_sticky)
+    assert mg.set_scalar(gren_rwd, 0xA7DA07BD, mg.append_vec2_atom(500.0, 2000.0))
+
+    gren_item = claim_orphan(0x6E400011, "baranor")
+    mg.clone_record_from(gren_item, 0x6E4015AB)
+    assert mg.set_scalar(gren_item, 0x328CA2CD, gren_rwd)
+
+    # Apontar AD e Attack exclusivos do Baranor (v91) para a cadeia ally-safe
+    assert mg.set_scalar(0x93200571, 0xB1B44A0F, gren_item)
+    assert mg.set_scalar(0x93200571, 0x5921EC7F, align_pf)
+    assert mg.set_scalar(0x93200571, 0x2083AC7A, 0x9960006D)
+
+    gren_preds = [
+        gren_cdp if p == pred_old_gren_cd else (gren_distp if p == pred_old_gren_dist else p)
+        for p in mg.get_array(0x58F00A24, 0xBABC0C3C)
+        if p != pred_epic_gren
+    ]
+    assert pred_epic_gren not in gren_preds and gren_cdp in gren_preds and gren_distp in gren_preds
+    assert mg.set_array(0x58F00A24, 0xBABC0C3C, gren_preds)
+    gren_cats = [c for c in mg.get_array(0x58F00A24, 0x9E5ECDBE) if c != cat_bypass_bar]
+    assert cat_bypass_bar not in gren_cats
+    assert mg.set_array(0x58F00A24, 0x9E5ECDBE, gren_cats)
+
+    return {
+        "v92_bar_blk_cnt": 1.5,
+        "v92_bar_rec_cnt": 2.0,
+        "v92_bar_ccp_delays": "0.05/0.02/0.0",
+        "v92_bar_items": "CounterBlock_1+2+Immune_Poison",
+        "v92_bar_ik_cd": f"0x{cd_ik:08X}(1.5-2.5s)",
+        "v92_bar_ik_dist": f"0x{dist_ik:08X}(0-300cm)",
+        "v92_bar_ik_pool": f"0x52C0007E({len(ik_pool_atks)} atks)",
+        "v92_bar_bb_node": f"0x{bb_node:08X}",
+        "v92_bar_gren_chain": f"item=0x{gren_item:08X}->rwd=0x{gren_rwd:08X}->aoe=0x{gren_aoe:08X}(PF,7-25m,wt=1.5)",
+    }
+
+
+def patch_v93_baranor_stage2_final(mg: MutableGadb) -> dict[str, object]:
+    """v93 Fecho da Etapa 2: Baranor — 100k HP, Super Armor, A Prova de Flechas, Fight Pit, Bomba & Finalizacoes AP=1200.
+
+    100% em clones 0-xref exclusivos do Baranor (ZERO edicao em registros compartilhados, ZERO unlock nos 8 chefes selados):
+    - HP 70000 -> 100000 flat (0x32600002).
+    - Itens nativos seguros em 0x48D00021 (ambas as listas):
+      * 0x6E40091E Item_Immune_Ranged (A Prova de Flechas)
+      * 0x6E400B71 Item_Immune_GrabKnockdown (7/7 chefes selados)
+      * 0x6E4001DE Item_Immune_Beast (7/7 chefes selados)
+      * 0x6E400132 Item_Immune_Curse (7/7 chefes selados)
+      * 0x6E401025 Item_Immune_Frost (8/8 chefes selados)
+      * 0x6E400612 Item_Immune_Stealth (7/7 chefes selados)
+      * 0x6E400011 (gren_item da v92)
+    - Super Armor exclusivo em 0x21F000DF.0x8BE6057F: remove recoils de flinch/stun/daze/knockdown/fogo/trap,
+      preservando AI_Bip_Recoil_BleedOut (0x142003B6), AI_Gondorian_Recoil_Counters (0x142004E7) e grabs.
+    - Fight Pit em 0x21F000DF: aponta read-only para BlackHand_CirclePolicy (0x70E00000) e AI_Nazgul_CombatCircle (0x142004AF),
+      e move Bip_Bip_IK (0x142001E3) para depois de 0x14200165 e AI_Gondorian_MeleeAttacks (0x142000C7).
+    - Bomba destravada: [400,2500]cm, RWD [300,2000]cm, CD [8,12]s, 0x2618CED8=True, peso 5.0, sem AIMustSeeAttackerTarget.
+    - Finalizacoes frequentes: clones 0-xref de 0x2C9011D5 (0x2C900094) e 0x2C900E9C (0x2C900154) com AP=1200,
+      CD [0.4,0.8]s e peso 1.0 nos 8 ataques do pool 0x52C0007E.
+    """
+    bar_tree = 0x21F000DF
+    bar_inv = 0x48D00021
+
+    # 1. HP = 100000.0 flat
+    assert mg.set_scalar(0x32600002, 0xBDD44FBB, f32_word(100000.0))
+
+    # 2. Itens nativos seguros (Super Armor + A Prova de Flechas + granada)
+    add_items = (
+        0x6E40091E,  # Item_Immune_Ranged (A Prova de Flechas)
+        0x6E400B71,  # Item_Immune_GrabKnockdown (7/7 bosses)
+        0x6E4001DE,  # Item_Immune_Beast (7/7 bosses)
+        0x6E400132,  # Item_Immune_Curse (7/7 bosses)
+        0x6E401025,  # Item_Immune_Frost (8/8 bosses)
+        0x6E400612,  # Item_Immune_Stealth (7/7 bosses)
+        0x6E400011,  # gren_item (clone v92)
+    )
+    for inv_field in (0x4877A6C8, 0x84385676):
+        cur_items = mg.get_array(bar_inv, inv_field)
+        changed = False
+        for it in add_items:
+            if it not in cur_items:
+                cur_items.append(it)
+                changed = True
+        if changed:
+            assert mg.set_array(bar_inv, inv_field, cur_items)
+
+    # 3. Super Armor (strip flinch/stun/daze/knockdown/onfire/trap recoil nodes; keep BleedOut, Counters & grabs)
+    strip_recoils = {0x14200011, 0x14200445, 0x142003D8, 0x1420005D, 0x14200274, 0x14200571, 0x14200401}
+    cur_rec = mg.get_array(bar_tree, 0x8BE6057F)
+    new_rec = [n for n in cur_rec if n not in strip_recoils]
+    assert 0x142004E7 in new_rec and 0x142003B6 in new_rec
+    assert mg.set_array(bar_tree, 0x8BE6057F, new_rec)
+
+    # 4. Fight Pit: read-only refs para BlackHand_CirclePolicy (0x70E00000) & AI_Nazgul_CombatCircle (0x142004AF)
+    assert mg.set_scalar(bar_tree, 0x30C0534A, 0x70E00000)
+    assert mg.set_array(bar_tree, 0x23F4E9CD, [0x142004AF])
+
+    # Mover Bip_Bip_IK (0x142001E3) para DEPOIS de 0x14200165 e AI_Gondorian_MeleeAttacks (0x142000C7)
+    cur_nodes = mg.get_array(bar_tree, 0xC016C081)
+    if 0x142001E3 in cur_nodes and 0x142000C7 in cur_nodes:
+        cur_nodes = [n for n in cur_nodes if n != 0x142001E3]
+        idx_melee = cur_nodes.index(0x142000C7)
+        cur_nodes.insert(idx_melee + 1, 0x142001E3)
+        assert mg.set_array(bar_tree, 0xC016C081, cur_nodes)
+
+    # 5. Bomba de Fogo destravada (4m-25m, RWD 3m-20m, CD 8-12s, peso 5.0, 0x2618CED8=True, sem AIMustSee)
+    assert mg.set_scalar(0xA660001F, 0xC90B117D, mg.append_vec2_atom(400.0, 2500.0))
+    assert mg.set_scalar(0x18600069, 0xA7DA07BD, mg.append_vec2_atom(300.0, 2000.0))
+    assert mg.set_scalar(0x9960006D, 0x31B676AF, mg.append_vec2_atom(8.0, 12.0))
+    assert mg.set_scalar(0x989000A6, 0x2618CED8, 1)
+    assert mg.set_scalar(0x6D2002AB, 0x0A9F2D31, f32_word(5.0))
+    gpreds = [p for p in mg.get_array(0x58F00A24, 0xBABC0C3C) if p != 0x2F200000]
+    assert 0x2F200000 not in gpreds
+    assert mg.set_array(0x58F00A24, 0xBABC0C3C, gpreds)
+
+    # 6. Finalizacoes em Grunts & Capitaes: AP=1200 (clones 0-xref), CD [0.4,0.8]s, peso 1.0
+    ap_kd = claim_orphan(0x2C900094, "baranor")
+    mg.clone_record_from(ap_kd, 0x2C9011D5)
+    assert mg.set_scalar(ap_kd, 0xFBCFE68D, 1200)
+
+    ap_st = claim_orphan(0x2C900154, "baranor")
+    mg.clone_record_from(ap_st, 0x2C900E9C)
+    assert mg.set_scalar(ap_st, 0xFBCFE68D, 1200)
+
+    for a in (0x58F00A3F, 0x58F00A91, 0x58F00A94, 0x58F00AA1):
+        assert mg.set_array(a, 0xF6BB663F, [ap_kd])
+    for a in (0x58F00AEB, 0x58F00AEC, 0x58F00AFF, 0x58F00B09):
+        assert mg.set_array(a, 0xF6BB663F, [ap_st])
+
+    assert mg.set_scalar(0x99600065, 0x31B676AF, mg.append_vec2_atom(0.4, 0.8))
+    assert mg.set_scalar(0x6D200274, 0x0A9F2D31, f32_word(1.0))
+
+    return {
+        "v93_bar_hp": 100000.0,
+        "v93_bar_items_added": len(add_items),
+        "v93_bar_recoils_kept": len(new_rec),
+        "v93_bar_pol": "0x70E00000(RO)",
+        "v93_bar_cc": "0x142004AF(RO)",
+        "v93_bar_gren": "4-25m,8-12s,wt=5.0,force=1",
+        "v93_bar_ik_ap": f"kd=0x{ap_kd:08X}(1200),st=0x{ap_st:08X}(1200),cd=0.4-0.8s,wt=1.0",
+    }
+
+
+def patch_v94_baranor_offline_fix(mg: MutableGadb) -> dict[str, object]:
+    """v94 Foco 100% Offline: Zero A-Pose + Bomba AP=2000 (idx 0) + Adaga de Arremesso 95 ossos (idx 1).
+
+    100% em clones 0-xref exclusivos (ZERO alteracao em 0x70E00000, 0x14200195, 0x142002C9,
+    0x2C9012BF, 0x58F035F1, 0x186000A7, PC_AltFire_Poison_AOE_Lvl1/2; 8/8 LOCKED_OK!):
+    - Reverte 0x21F000DF.0x23F4E9CD para [0x14200195, 0x142002C9] (AI_Bip_CombatCircle, 95 ossos, zero A-pose!).
+    - Mantem 0x30C0534A -> BlackHand_CirclePolicy (0x70E00000, read-only), 100k HP, 10 itens e 4 recoils.
+    - Bomba de Fogo: clone 0x2C900275 (AP=2000), remove Forward_Normal (0x84B00024), move 0x142001D5 para indice 0.
+    - Adaga de Arremesso: cadeia 0-xref exclusiva a partir de AI_Infantry_ThrowProjectile (0x58F035F1, OrcInf_Cmbt_Offhandthrow):
+      PlayerFollower, 4-25m, CD 4-6s, AP=1600, sem Prop_OrcBannerSapperPack/CanPath:False/AIMustSee, indice 1!
+    """
+    align_pf = 0x64A0000B
+    bar_tree = 0x21F000DF
+
+    # 1. Zero A-Pose: restaurar AI_Bip_CombatCircle + AI_Bip_Ambient_CombatCircle (read-only!)
+    assert mg.set_array(bar_tree, 0x23F4E9CD, [0x14200195, 0x142002C9])
+    assert mg.set_scalar(bar_tree, 0x30C0534A, 0x70E00000)
+
+    # 2. Bomba de Fogo AP=2000, sem Forward_Normal (0x84B00024), indice 0
+    gren_ap = claim_orphan(0x2C900275, "baranor")
+    mg.clone_record_from(gren_ap, 0x2C9012BF)
+    assert mg.set_scalar(gren_ap, 0xFBCFE68D, 2000)
+    assert mg.set_array(0x58F00A24, 0xF6BB663F, [gren_ap])
+    gpreds = [p for p in mg.get_array(0x58F00A24, 0xBABC0C3C) if p != 0x84B00024]
+    assert 0x84B00024 not in gpreds
+    assert mg.set_array(0x58F00A24, 0xBABC0C3C, gpreds)
+
+    # 3. Adaga de Arremesso limpa (95 ossos, OrcInf_Cmbt_Offhandthrow, AP=1600, 4-25m, CD 4-6s, PlayerFollower)
+    dag_rwd = claim_orphan(0x18600074, "baranor")
+    mg.clone_record_from(dag_rwd, 0x186000A7)
+    assert mg.set_scalar(dag_rwd, 0xA7DA07BD, mg.append_vec2_atom(300.0, 2500.0))
+
+    dag_item = claim_orphan(0x6E400016, "baranor")
+    mg.clone_record_from(dag_item, 0x6E400E50)
+    assert mg.set_scalar(dag_item, 0x328CA2CD, dag_rwd)
+
+    dag_cd = claim_orphan(0x99600071, "baranor")
+    mg.clone_record_from(dag_cd, 0x9960005E)
+    assert mg.set_scalar(dag_cd, 0x31B676AF, mg.append_vec2_atom(4.0, 6.0))
+
+    dag_cdp = claim_orphan(0x20E00090, "baranor")
+    mg.clone_record_from(dag_cdp, 0x20E00037)
+    assert mg.set_scalar(dag_cdp, 0x716240D3, dag_cd)
+
+    dag_dist = claim_orphan(0xA6600021, "baranor")
+    mg.clone_record_from(dag_dist, 0xA6600050)
+    assert mg.set_scalar(dag_dist, 0xC90B117D, mg.append_vec2_atom(400.0, 2500.0))
+
+    dag_distp = claim_orphan(0x13600050, "baranor")
+    mg.clone_record_from(dag_distp, 0x1360002C)
+    assert mg.set_scalar(dag_distp, 0xC90B117D, dag_dist)
+
+    dag_ap = claim_orphan(0x2C900433, "baranor")
+    mg.clone_record_from(dag_ap, 0x2C900C2F)
+    assert mg.set_scalar(dag_ap, 0xFBCFE68D, 1600)
+
+    dag_ad = claim_orphan(0x932001CF, "baranor")
+    mg.clone_record_from(dag_ad, 0x93200475)
+    assert mg.set_scalar(dag_ad, 0x5921EC7F, align_pf)       # PlayerFollower (zero fogo amigo)
+    assert mg.set_scalar(dag_ad, 0xB1B44A0F, dag_item)       # Gondorian ThrowingDagger clone
+    assert mg.set_scalar(dag_ad, 0x2083AC7A, dag_cd)         # 4-6s CD
+    assert mg.set_scalar(dag_ad, 0x363AEA4F, 0x6AC00095)     # DmgForm_AI_Range (BaseDmg_R = 5500)
+
+    dag_atk = claim_orphan(0x58F0005B, "baranor")
+    mg.clone_record_from(dag_atk, 0x58F035F1)
+    assert mg.set_array(dag_atk, 0x8A2BA672, [dag_ad])
+    assert mg.set_array(dag_atk, 0xF6BB663F, [dag_ap])
+    strip_dp = {0x1310009A, 0x7F400001, 0x2F200000}          # SapperPack, CanPath:False, AIMustSee
+    dpreds = [dag_distp if p == 0x136000AA else p for p in mg.get_array(dag_atk, 0xBABC0C3C) if p not in strip_dp]
+    if dag_cdp not in dpreds:
+        dpreds.append(dag_cdp)
+    assert 0x1310009A not in dpreds and dag_distp in dpreds and dag_cdp in dpreds
+    assert mg.set_array(dag_atk, 0xBABC0C3C, dpreds)
+
+    dag_wt = claim_orphan(0x6D2002D4, "baranor")
+    mg.clone_record_from(dag_wt, 0x6D200CFE)
+    assert mg.set_scalar(dag_wt, 0x0A9F2D31, f32_word(4.0))
+
+    dag_ppred = claim_orphan(0x9890018C, "baranor")
+    mg.clone_record_from(dag_ppred, 0x98900116)
+    assert mg.set_array(dag_ppred, 0x5CD1372C, [dag_wt])
+    assert mg.set_scalar(dag_ppred, 0x2618CED8, 1)
+
+    dag_pool = claim_orphan(0x52C000B2, "baranor")
+    mg.clone_record_from(dag_pool, 0x52C00022)
+    assert mg.set_array(dag_pool, 0xF6BB663F, [dag_ppred])
+    assert mg.set_array(dag_pool, 0xE9B632DB, [dag_atk])
+
+    dag_node = claim_orphan(0x142001FE, "baranor")
+    mg.clone_record_from(dag_node, 0x14200029)
+    assert mg.set_array(dag_node, 0xE6A2E99F, [dag_pool])
+
+    # Reordenar 0x21F000DF.0xC016C081: Bomba (0x142001D5) no indice 0, Adaga (dag_node) no indice 1
+    cur_nodes = [n for n in mg.get_array(bar_tree, 0xC016C081) if n not in (0x142001D5, dag_node)]
+    new_nodes = [0x142001D5, dag_node] + cur_nodes
+    assert mg.set_array(bar_tree, 0xC016C081, new_nodes)
+
+    return {
+        "v94_bar_cc": "[0x14200195,0x142002C9](RO)",
+        "v94_bar_pol": "0x70E00000(RO)",
+        "v94_bar_gren_idx0": f"0x142001D5(AP=0x{gren_ap:08X}:2000)",
+        "v94_bar_dagger_idx1": f"0x{dag_node:08X}(atk=0x{dag_atk:08X},AP=1600,4-25m,4-6s,PF)",
+    }
+
+
+def snapshot_v95_minixbow_animdef(mg: MutableGadb) -> tuple[list[int], list[bytearray]]:
+    """Pure read-only snapshot of vanilla AnimDef 0x08900001 (OrcMrd_RangedMiniXbowShot_F, dc=54)
+    BEFORE patch_v80 rewrites 0x08900001 for Sauron (SRN_Cast_FireSpot).
+    ZERO mutation to descriptors, extra_pool, or orphan claims so v80..v94 stay byte-identical!
+    """
+    _ref, src_rec, src_words, src_ds = mg.load(0x08900001)
+    descs = [bytearray(mg.fg.descriptors[src_ds + i]) for i in range(src_rec[6])]
+    return list(src_words), descs
+
+
+def patch_v95_baranor_pit_bomb_exec_xbow(mg: MutableGadb, v95_xbow_ad_snap: tuple[list[int], list[bytearray]]) -> dict[str, object]:
+    """v95 Baranor: Fight Pit fix + Bomb unlocked + Crossbow (Option A, 1 free dc=54) + 9/10 Executions + Melee AP=50 fallback.
+
+    100% em clones 0-xref exclusivos (ZERO alteracao em 0x08900001, 0x9960005E, 0x58F019B9, 0x18600082,
+    0x6E400D68, 0x50D00009, 0x142000C7, 0x52C000B6, 0x8D70000A, 0x7F200014, 0x70E00000; 8/8 LOCKED_OK!):
+    - Fight Pit: 0x21F000DF mantem AI_Bip_CombatCircle + AI_Bip_Ambient_CombatCircle (zero A-pose),
+      0x30C0534A=0x70E00000(RO), 0xBF882C20=Biped(0x8D70000A,RO), 0x82279A03=BipVsBip(0x7F200014,RO),
+      limpa Block_Movement (0xC4BFB7C9=0) e BuffCounters extras (0x308F091F=0, 0xFD00997D=0).
+    - Bomba idx 0: remove 0x9E80147F, MaxQuantity=1 em 0x6E400011, InventorySlot=Melee + flags True em 0x93200571.
+    - Besta Opcao A idx 1: clone 0-xref de 0x58F019B9 com AnimDef 0x089000B4 (copia vanilla de 0x08900001),
+      PlayerFollower, TotallyAccurate (0x50D00009), DmgForm_AI_Range (BaseDmg_R=5500), 4-25m, 3-5s, AP=1600,
+      sem CancelCondition/Forward_FrontBack/CanIntNow. Retira 0x142001FE da lista ativa (mas deixa fallback pronto!).
+    - Execucoes 9/10 em Orcs & Ologs: clone 0x99600074 (0-xref de 0x9960005E) com [0.0,0.1]s nos 6 ataques IK,
+      0x99600065=[0.0,0.1]s, wt=10.0, AP=3000 (em pe) / 2800 (KD), preservando 0x58F00AFF/B09 e 0x142001E3->0x14200112.
+    - Melee fallback AP=50: clone 0-xref de AI_Gondorian_MeleeAttacks (0x14200210 -> 0x52C000C3) com os 6 ataques
+      AI_Idril_NFT_Melee_* clonados com AP=50 (0x2C90087D).
+    """
+    align_pf = 0x64A0000B
+    bar_tree = 0x21F000DF
+    bar_inv = 0x48D00021
+
+    # 1. Fight Pit Fix (zero A-Pose + Biped/BipVsBip + remove Block_Movement & extra BuffCounters)
+    assert mg.set_array(bar_tree, 0x23F4E9CD, [0x14200195, 0x142002C9])
+    assert mg.set_scalar(bar_tree, 0x30C0534A, 0x70E00000)
+    assert mg.set_scalar(bar_tree, 0xBF882C20, 0x8D70000A)  # Biped (read-only)
+    assert mg.set_scalar(bar_tree, 0x82279A03, 0x7F200014)  # BipVsBip (read-only, 1.0/0.5, 3 slots)
+    assert mg.set_scalar(bar_tree, 0xC4BFB7C9, 0xFFFFFFFF)  # Remove Block_Movement (true GADB null)
+    assert mg.set_scalar(bar_tree, 0x308F091F, 0xFFFFFFFF)  # Remove extra AI_Trl_RecoilCounter
+    assert mg.set_scalar(bar_tree, 0xFD00997D, 0xFFFFFFFF)  # Remove extra AI_QT_RecoilCounter
+
+    # 2. Bomba de Fogo destravada (idx 0, AP=2000, 4-25m, 8-12s, PlayerFollower)
+    gpreds = [p for p in mg.get_array(0x58F00A24, 0xBABC0C3C) if p != 0x9E80147F]
+    assert 0x9E80147F not in gpreds
+    assert mg.set_array(0x58F00A24, 0xBABC0C3C, gpreds)
+    assert mg.set_scalar(0x6E400011, 0x8CD69037, 1)         # MaxQuantity = 1
+    assert mg.set_scalar(0x93200571, 0xA8BFB05C, 0x87900004)  # Combat.InventorySlot:Melee
+    assert mg.set_scalar(0x93200571, 0x34D48955, 1)         # True
+    assert mg.set_scalar(0x93200571, 0x61652833, 1)         # True
+
+    # 3. Fallback da Adaga (clonada na v94, retirada da lista ativa): TotallyAccurate + sem dodge warning
+    assert mg.set_scalar(0x932001CF, 0xE68A68EC, 0x50D00009)  # TotallyAccurate
+    assert mg.set_scalar(0x18600074, 0xE12237CD, 0x50D00009)  # TotallyAccurate
+    assert mg.set_scalar(0x932001CF, 0xB9F51A3E, 0xFFFFFFFF) # Clear ProjectileDodgeThis (true GADB null)
+
+    # 4. Besta (MiniCrossbow Opcao A, idx 1, 1 slot dc=54 livre = 0x089000B4, zero toque em 0x08900001!)
+    v95_xbow_ad = claim_orphan(0x089000B4, "baranor")
+    _dst_ref, dst_rec, _dst_w, _dst_ds = mg.load(v95_xbow_ad)
+    snap_words, snap_descs = v95_xbow_ad_snap
+    assert len(snap_descs) == dst_rec[6], f"dc mismatch 0x08900001 ({len(snap_descs)}) -> 0x089000B4 ({dst_rec[6]})"
+    new_ds = len(mg.fg.descriptors)
+    for d in snap_descs:
+        mg.fg.descriptors.append(bytearray(d))
+    mg._dstarts[v95_xbow_ad] = new_ds
+    mg._cloned.add(v95_xbow_ad)
+    mg._words[v95_xbow_ad] = list(snap_words)
+
+    xbow_rwd = claim_orphan(0x186000A8, "baranor")
+    mg.clone_record_from(xbow_rwd, 0x18600082)
+    assert mg.set_scalar(xbow_rwd, 0xE12237CD, 0x50D00009)  # TotallyAccurate
+    assert mg.set_scalar(xbow_rwd, 0xA7DA07BD, mg.append_vec2_atom(300.0, 2500.0))
+    assert mg.set_scalar(xbow_rwd, 0x6C75D0E5, f32_word(5000.0))
+    assert mg.set_scalar(xbow_rwd, 0x0DA45881, f32_word(4500.0))
+    # Socket seguro no rig de 95 ossos (Weapon_Mid, mesmo da Adaga que funcionou no video_3)
+    assert mg.set_scalar(xbow_rwd, 0xFB36D7E8, mg.get_scalar(0x186000A7, 0xFB36D7E8))
+
+    xbow_item = claim_orphan(0x6E40001F, "baranor")
+    mg.clone_record_from(xbow_item, 0x6E400D68)
+    assert mg.set_scalar(xbow_item, 0x328CA2CD, xbow_rwd)
+    assert mg.set_scalar(xbow_item, 0x8CD69037, 1)          # MaxQuantity = 1
+    for inv_field in (0x4877A6C8, 0x84385676):
+        cur_items = mg.get_array(bar_inv, inv_field)
+        if xbow_item not in cur_items:
+            cur_items.append(xbow_item)
+            assert mg.set_array(bar_inv, inv_field, cur_items)
+
+    xbow_cd = claim_orphan(0x99600072, "baranor")
+    mg.clone_record_from(xbow_cd, 0x9960005E)
+    assert mg.set_scalar(xbow_cd, 0x31B676AF, mg.append_vec2_atom(3.0, 5.0))
+
+    xbow_cdp = claim_orphan(0x20E000A7, "baranor")
+    mg.clone_record_from(xbow_cdp, 0x20E00037)
+    assert mg.set_scalar(xbow_cdp, 0x716240D3, xbow_cd)
+
+    xbow_dist = claim_orphan(0xA6600022, "baranor")
+    mg.clone_record_from(xbow_dist, 0xA6600050)
+    assert mg.set_scalar(xbow_dist, 0xC90B117D, mg.append_vec2_atom(400.0, 2500.0))
+
+    xbow_distp = claim_orphan(0x13600051, "baranor")
+    mg.clone_record_from(xbow_distp, 0x1360002C)
+    assert mg.set_scalar(xbow_distp, 0xC90B117D, xbow_dist)
+
+    xbow_ap = claim_orphan(0x2C900487, "baranor")
+    mg.clone_record_from(xbow_ap, 0x2C900BE2)
+    assert mg.set_scalar(xbow_ap, 0xFBCFE68D, 1600)
+
+    xbow_atkdata = claim_orphan(0x932003F3, "baranor")
+    mg.clone_record_from(xbow_atkdata, 0x932010C8)
+    assert mg.set_scalar(xbow_atkdata, 0x5921EC7F, align_pf)       # PlayerFollower (zero fogo amigo)
+    assert mg.set_scalar(xbow_atkdata, 0xE68A68EC, 0x50D00009)     # TotallyAccurate
+    assert mg.set_scalar(xbow_atkdata, 0x363AEA4F, 0x6AC00095)     # DmgForm_AI_Range (BaseDmg_R = 5500)
+    assert mg.set_scalar(xbow_atkdata, 0xB1B44A0F, xbow_item)      # Clone MiniXbow item
+    assert mg.set_scalar(xbow_atkdata, 0xA8BFB05C, 0x87900004)     # Combat.InventorySlot:Melee
+    assert mg.set_scalar(xbow_atkdata, 0x34D48955, 1)
+    assert mg.set_scalar(xbow_atkdata, 0x61652833, 1)
+    assert mg.set_array(xbow_atkdata, 0x2083AC7A, [xbow_cd])       # 3-5s CD
+    assert mg.set_scalar(xbow_atkdata, 0xFB4D75E1, 0xFFFFFFFF)     # Remove CancelCondition:BIP_TribeAtk_Quick_UnSheath
+    assert mg.set_scalar(xbow_atkdata, 0xB9F51A3E, 0xFFFFFFFF)     # Sem dodge warning
+
+    xbow_atk = claim_orphan(0x58F00C1D, "baranor")
+    mg.clone_record_from(xbow_atk, 0x58F019B9)
+    assert mg.set_array(xbow_atk, 0xA7FE524E, [v95_xbow_ad])       # 0x089000B4 (copia vanilla de 0x08900001)
+    assert mg.set_array(xbow_atk, 0x8A2BA672, [xbow_atkdata])
+    assert mg.set_array(xbow_atk, 0xF6BB663F, [xbow_ap])
+    assert mg.set_array(xbow_atk, 0x8CB0DA70, [])                  # Sem chain tribe Orc
+    xpreds = [p for p in mg.get_array(xbow_atk, 0xBABC0C3C) if p not in (0x84B0000B, 0x2F200000)]
+    for ep in (xbow_distp, xbow_cdp):
+        if ep not in xpreds:
+            xpreds.append(ep)
+    assert mg.set_array(xbow_atk, 0xBABC0C3C, xpreds)
+
+    xbow_wt = claim_orphan(0x6D200302, "baranor")
+    mg.clone_record_from(xbow_wt, 0x6D200CFE)
+    assert mg.set_scalar(xbow_wt, 0x0A9F2D31, f32_word(4.0))
+
+    xbow_ppred = claim_orphan(0x989001E2, "baranor")
+    mg.clone_record_from(xbow_ppred, 0x98900116)
+    assert mg.set_array(xbow_ppred, 0x5CD1372C, [xbow_wt])
+    assert mg.set_scalar(xbow_ppred, 0x2618CED8, 1)
+
+    xbow_pool = claim_orphan(0x52C000C2, "baranor")
+    mg.clone_record_from(xbow_pool, 0x52C00022)
+    assert mg.set_array(xbow_pool, 0xF6BB663F, [xbow_ppred])
+    assert mg.set_array(xbow_pool, 0xE9B632DB, [xbow_atk])
+
+    xbow_node = claim_orphan(0x1420020F, "baranor")
+    mg.clone_record_from(xbow_node, 0x14200029)
+    assert mg.set_array(xbow_node, 0xE6A2E99F, [xbow_pool])
+
+    # 5. Kit "9/10 Finalizacoes" (Orcs & Ologs): CD [0.0, 0.1]s em TODOS os 8 ataques IK, wt=10.0, AP=3000/2800
+    ik_cd = claim_orphan(0x99600074, "baranor")
+    mg.clone_record_from(ik_cd, 0x9960005E)
+    assert mg.set_scalar(ik_cd, 0x31B676AF, mg.append_vec2_atom(0.0, 0.1))
+
+    # Religar AttackData.0x2083AC7A nos 6 ataques que ainda apontavam para 0x9960005E (10s!)
+    for atk_r in (0x58F00A3F, 0x58F00A91, 0x58F00A94, 0x58F00AA1, 0x58F00AEB, 0x58F00AEC):
+        ad_r = mg.get_array(atk_r, 0x8A2BA672)[0]
+        assert mg.set_array(ad_r, 0x2083AC7A, [ik_cd])
+
+    # Baixar tambem 0x99600065 (exclusivo de Baranor: 0x20E00095 + 0x58F00AFF/B09) para [0.0, 0.1]s
+    assert mg.set_scalar(0x99600065, 0x31B676AF, mg.append_vec2_atom(0.0, 0.1))
+    assert mg.set_scalar(0x6D200274, 0x0A9F2D31, f32_word(10.0))  # wt = 10.0 (mantem force=True)
+    assert mg.set_scalar(0x2C900154, 0xFBCFE68D, 3000)            # Em pe: AP = 3000
+    assert mg.set_scalar(0x2C900094, 0xFBCFE68D, 2800)            # KD:    AP = 2800
+
+    # 6. Fallback Melee (0-xref exclusivo): clone de AI_Gondorian_MeleeAttacks com os 6 NFT AP=500 -> AP=50
+    melee_ap = claim_orphan(0x2C90087D, "baranor")
+    mg.clone_record_from(melee_ap, 0x2C9025A7)
+    assert mg.set_scalar(melee_ap, 0xFBCFE68D, 50)
+
+    nft_map = [
+        (0x58F0260D, 0x58F00C1E),
+        (0x58F0260E, 0x58F00C23),
+        (0x58F031DF, 0x58F00C24),
+        (0x58F03E50, 0x58F00C25),
+        (0x58F0418A, 0x58F00C73),
+        (0x58F0407C, 0x58F00C98),
+    ]
+    repl_nft = {}
+    for src_a, dst_a in nft_map:
+        claim_orphan(dst_a, "baranor")
+        mg.clone_record_from(dst_a, src_a)
+        assert mg.set_array(dst_a, 0xF6BB663F, [melee_ap])
+        repl_nft[src_a] = dst_a
+
+    melee_pool = claim_orphan(0x52C000C3, "baranor")
+    mg.clone_record_from(melee_pool, 0x52C000B6)
+    orig_melee_atks = mg.get_array(0x52C000B6, 0xE9B632DB)
+    new_melee_atks = [repl_nft.get(a, a) for a in orig_melee_atks]
+    assert mg.set_array(melee_pool, 0xE9B632DB, new_melee_atks)
+
+    melee_node = claim_orphan(0x14200210, "baranor")
+    mg.clone_record_from(melee_node, 0x142000C7)
+    assert mg.set_array(melee_node, 0xE6A2E99F, [melee_pool])
+
+    # Lista ativa 0x21F000DF.0xC016C081:
+    # - Bomba (0x142001D5) no indice 0
+    # - Besta (xbow_node=0x1420020F) no indice 1
+    # - Remove Adaga (0x142001FE) nesta rodada (mantida atualizada de reserva)
+    # - Substitui 0x142000C7 pelo clone melee_node (0x14200210, AP=50)
+    cur_nodes = [
+        (melee_node if n == 0x142000C7 else n)
+        for n in mg.get_array(bar_tree, 0xC016C081)
+        if n not in (0x142001D5, 0x142001FE, xbow_node)
+    ]
+    new_nodes = [0x142001D5, xbow_node] + cur_nodes
+    assert mg.set_array(bar_tree, 0xC016C081, new_nodes)
+
+    return {
+        "v95_pit": "Biped(0x8D70000A)+BipVsBip(0x7F200014)+NoBlockMov+NoExtraBC",
+        "v95_bomb_idx0": "0x142001D5(no9E80147F,MaxQty=1,Slot=Melee)",
+        "v95_xbow_idx1": f"0x{xbow_node:08X}(ad=0x{v95_xbow_ad:08X},atk=0x{xbow_atk:08X},item=0x{xbow_item:08X},AP=1600,3-5s,PF)",
+        "v95_ik": f"cd=0x{ik_cd:08X}(0.0-0.1s),wt=10.0,AP=3000/2800",
+        "v95_melee_fb": f"0x{melee_node:08X}(pool=0x{melee_pool:08X},AP=0x{melee_ap:08X}:50)",
+    }
+
+
+def patch_v96_baranor_stage2_close(mg: MutableGadb) -> dict[str, object]:
+    """v96 Fecho definitivo da Etapa 2 do Baranor (ZERO toque em registros compartilhados, 8/8 LOCKED_OK):
+    - Fight Pit: 0x21F000DF.0x3B143CD9=True (11/11 lutadores Fight Pit), 0x339A9805=[], 0x2F4CD573=AI_Base (0xA730000D, RO).
+    - Besta visivel: reclona xbow_item (0x6E40001F) de Orc_TrbVis_Regal_HandCrossbowX2 (0x6E400929),
+      ChildItemPicker=0xFFFFFFFF, MaxQuantity=1, RWD=0x186000A8.
+    - ~9/10 Finalizacoes: 0x14200165 pri=6 no indice 2 (logo apos Bomba 0 e Besta 1),
+      0x14200210 (melee fallback) pri=4, clone 0-xref de 0x142004E7 (0x1420021C, pri=4) em 0x8BE6057F,
+      e 0xA6600003 (dist_ik) alargado [0.0,300.0] -> [0.0,400.0] (4m, mantendo 150_Units).
+    """
+    bar_tree = 0x21F000DF
+
+    # 1. Fight Pit fix (mantendo AI_Bip_CombatCircle, Biped, BipVsBip, BlackHand_CirclePolicy, 100k HP, Super Armor)
+    assert mg.set_scalar(bar_tree, 0x3B143CD9, 1)           # True (igual a 11/11 chefes e Orcs no Fight Pit!)
+    assert mg.set_array(bar_tree, 0x339A9805, [])           # Remove AI_Bip_Buddy_WeaponSwitching
+    assert mg.set_scalar(bar_tree, 0x2F4CD573, 0xA730000D)  # Combat.Threat:AI_Base (read-only)
+
+    # 2. Besta visivel (clone 0x6E400929 Orc_TrbVis_Regal_HandCrossbowX2 -> 0x6E40001F, sem ChildItemPicker)
+    mg.clone_record_from(0x6E40001F, 0x6E400929)
+    assert mg.set_scalar(0x6E40001F, 0x1E65A29D, 0xFFFFFFFF)  # ChildItemPicker = None
+    assert mg.set_scalar(0x6E40001F, 0x8CD69037, 1)           # MaxQuantity = 1
+    assert mg.set_scalar(0x6E40001F, 0x328CA2CD, 0x186000A8)  # RWD clone v95
+
+    # 3. Prioridades ~9/10 Finalizacoes (sem contra-ataques nem melee roubando a vez!)
+    assert mg.set_scalar(0x14200165, 0x9E810EAA, 6)           # IK pri 5 -> 6
+    assert mg.set_scalar(0x14200210, 0x9E810EAA, 4)           # Melee fallback pri 5 -> 4
+
+    rc_clone = claim_orphan(0x1420021C, "baranor")
+    mg.clone_record_from(rc_clone, 0x142004E7)                # Clone 0-xref de AI_Gondorian_Recoil_Counters
+    assert mg.set_scalar(rc_clone, 0x9E810EAA, 4)             # Counter pri 6 -> 4
+    cur_rec = mg.get_array(bar_tree, 0x8BE6057F)
+    new_rec = [rc_clone if n == 0x142004E7 else n for n in cur_rec]
+    assert rc_clone in new_rec and 0x142004E7 not in new_rec
+    assert mg.set_array(bar_tree, 0x8BE6057F, new_rec)
+
+    # Alargar distancia das finalizacoes 3m -> 4m (mantendo 150_Units por seguranca vertical)
+    assert mg.set_scalar(0xA6600003, 0xC90B117D, mg.append_vec2_atom(0.0, 400.0))
+
+    # Reordenar 0x21F000DF.0xC016C081: [Bomba(0x142001D5), Besta(0x1420020F), IK(0x14200165), ...rest]
+    rest = [n for n in mg.get_array(bar_tree, 0xC016C081) if n not in (0x142001D5, 0x1420020F, 0x14200165)]
+    new_nodes = [0x142001D5, 0x1420020F, 0x14200165] + rest
+    assert mg.set_array(bar_tree, 0xC016C081, new_nodes)
+
+    return {
+        "v96_pit": "0x3b143cd9=True,0x339a9805=[],0x2f4cd573=0xA730000D(RO)",
+        "v96_xbow_vis": "0x6E40001F<-0x6E400929(CIP=None,MaxQty=1)",
+        "v96_exec": f"0x14200165(idx2,pri=6,4m),0x14200210(pri=4),rc=0x{rc_clone:08X}(pri=4)",
+    }
+
+
+def patch_v97_baranor_revert_node_type_and_fire(mg: MutableGadb) -> dict[str, object]:
+    """v97 Surgical fix closing Baranor Stage 2 (offline combat):
+    - Revert 0x9E810EAA node state-machine regression from v96 (restores sword attacks & executions!):
+        0x14200165.0x9E810EAA = 5 (kept at idx 2, AP=3000/2800, wt=10.0, CD=[0.0,0.1]s, dist_ik=[0.0,400.0])
+        0x14200210.0x9E810EAA = 5 (kept 6x AI_Idril_NFT_Melee_* AP=50 fallback)
+        0x21F000DF.0x8BE6057F restored back to 0x142004E7 (0x9E810EAA = 6, read-only)
+    - Keep all v96 Fight Pit fixes (0x3B143CD9=True, 0x339A9805=[], 0x2F4CD573=0xA730000D RO,
+      AI_Bip_CombatCircle, Biped, BipVsBip, 100k HP, zero A-pose) and Crossbow 0x6E40001F as-is.
+    - Ensure Item_Immune_Fire (0x6E4000E3) is in BOTH 0x48D00021 lists (0x4877A6C8 & 0x84385676).
+    - ZERO touch to shared records or sealed boss locks (8/8 LOCKED_OK!).
+    """
+    bar_tree = 0x21F000DF
+    bar_inv = 0x48D00021
+    item_imm_fire = 0x6E4000E3
+
+    # 1. Revert 0x9E810EAA node state-machine types (restores sword + execution attacks)
+    assert mg.set_scalar(0x14200165, 0x9E810EAA, 5)
+    assert mg.set_scalar(0x14200210, 0x9E810EAA, 5)
+
+    # Restore 0x21F000DF.0x8BE6057F back to native AI_Gondorian_Recoil_Counters [0x142004E7] (type=6, read-only)
+    cur_rec = mg.get_array(bar_tree, 0x8BE6057F)
+    restored_rec = [0x142004E7 if n == 0x1420021C else n for n in cur_rec]
+    assert 0x142004E7 in restored_rec and 0x1420021C not in restored_rec
+    assert mg.set_array(bar_tree, 0x8BE6057F, restored_rec)
+
+    # 2. Ensure Item_Immune_Fire (0x6E4000E3) in BOTH InventorySetup lists of 0x48D00021
+    fire_added = 0
+    for inv_field in (0x4877A6C8, 0x84385676):
+        items = mg.get_array(bar_inv, inv_field)
+        if item_imm_fire not in items:
+            items.append(item_imm_fire)
+            assert mg.set_array(bar_inv, inv_field, items)
+            fire_added += 1
+
+    return {
+        "v97_node_type_revert": "0x14200165=5,0x14200210=5,0x8BE6057F->0x142004E7(6)",
+        "v97_fire_immune": f"0x6E4000E3 in both 0x48D00021 lists (added={fire_added})",
+    }
+
+
+def patch_v98_baranor_fight_pit_playbook(mg: MutableGadb) -> dict[str, object]:
+    """v98 Surgical Fight Pit fix for Baranor (mirrors patch_v61 FP_ONLY pattern for Gondorian_Only [0x571000D7]).
+
+    - Role       0x3910008C (0-xref orphan, cloned from 0x3910002E Biped_AttackerMelee):
+                 0xDD4EA5F7 = 0x571000D7 (Gondorian_Only), exclusions cleared to 0xFFFFFFFF.
+    - RoleReq    0x8B400061 (dead chain of 0-xref 0x17800032, cloned from 0x8B400048):
+                 0x4179DD96 = 0x3910008C, 0xE65049AB = 1.
+    - Predicate  0x17800032 (0-xref orphan, cloned from 0x17800058):
+                 0xE08A351E = [0x8B400061], 0x4C9A44E3 = [], 0xBA89E60C = 0xFFFFFFFF,
+                 0xB5172D9E = 0x03800456 (Arena_PlaybookOverride -> FP_ONLY!).
+    - CirclePlay 0x3150004C (0-xref orphan, cloned from 0x315000B4 Biped_BaseMelee):
+                 keeps StageData:Biped_Melee [0x3BF0000C], appended to VS_Biped_Default [0x4A200031].
+    - ZERO touch to v61 sealed boss entries, Family_Hallas [0x40200017], open-world combat, or DLL v0.14.7-dev!
+    """
+    NONE = 0xFFFFFFFF
+
+    bar_fp_role = claim_orphan(0x3910008C, "baranor")
+    mg.clone_record_from(bar_fp_role, 0x3910002E)  # Biped_AttackerMelee
+    assert mg.set_scalar(bar_fp_role, 0xDD4EA5F7, 0x571000D7)  # CharacterTypeList:Gondorian_Only
+    assert mg.set_scalar(bar_fp_role, 0xDE7AFE44, NONE)
+    assert mg.set_scalar(bar_fp_role, 0xF15EA6B9, NONE)
+    assert mg.set_scalar(bar_fp_role, 0xC2E1AEB5, NONE)
+    assert mg.set_scalar(bar_fp_role, 0xE44C8883, NONE)
+
+    bar_fp_rr = claim_orphan(0x8B400061, "baranor")  # dead chain of 0-xref 0x17800032
+    mg.clone_record_from(bar_fp_rr, 0x8B400048)
+    assert mg.set_scalar(bar_fp_rr, 0x4179DD96, bar_fp_role)
+    assert mg.set_scalar(bar_fp_rr, 0xE65049AB, u32_int(1))
+
+    bar_fp_pred = claim_orphan(0x17800032, "baranor")
+    mg.clone_record_from(bar_fp_pred, 0x17800058)  # Biped_BaseMelee predicate
+    assert mg.set_array(bar_fp_pred, 0xE08A351E, [bar_fp_rr])
+    assert mg.set_array(bar_fp_pred, 0x4C9A44E3, [])
+    assert mg.set_scalar(bar_fp_pred, 0xBA89E60C, NONE)
+    assert mg.set_scalar(bar_fp_pred, 0xB5172D9E, 0x03800456)  # Arena_PlaybookOverride (FP_ONLY!)
+
+    bar_fp_cp = claim_orphan(0x3150004C, "baranor")
+    mg.clone_record_from(bar_fp_cp, 0x315000B4)  # Biped_BaseMelee (keeps StageData 0x3BF0000C)
+    assert mg.set_array(bar_fp_cp, 0xF6BB663F, [bar_fp_pred])
+    assert mg.set_scalar(bar_fp_cp, 0x5FC455ED, 0x3BF0000C)  # Biped_Melee
+
+    vs_bip = 0x4A200031
+    vs_plays = [x for x in mg.get_array(vs_bip, 0x5B254747) if x != NONE]
+    if bar_fp_cp not in vs_plays:
+        vs_plays.append(bar_fp_cp)
+    assert mg.set_array(vs_bip, 0x5B254747, vs_plays)
+
+    return {
+        "v98_bar_fp_role": f"0x{bar_fp_role:08X}(0x571000D7:Gondorian_Only)",
+        "v98_bar_fp_rr": f"0x{bar_fp_rr:08X}",
+        "v98_bar_fp_pred": f"0x{bar_fp_pred:08X}(FP_ONLY:0x03800456)",
+        "v98_bar_fp_cp": f"0x{bar_fp_cp:08X}(Stage=0x3BF0000C)",
+        "v98_vs_bip_total": len(vs_plays),
+    }
+
+
+def patch_v99_baranor_stage3_voices_showdown(mg: MutableGadb) -> dict[str, object]:
+    """v99 Stage 3: Native PT-BR Baranor voices (Option B scalable: ZERO touch to 0x006!) +
+    economical 95-bone Showdown (3 in_skel_paths=True clips, leaving 0x08901FFD & 0x08903E12 free!) +
+    0x27800051 expanded 9 -> 10 ('Gondorian_Baranor') to silence generic Orc presentations.
+
+    - ZERO touch to v98 combat/Fight Pit (VS_Biped_Default [0x4A200031], 0x21F000DF combat nodes, items).
+    - ZERO touch to Combat.Action.AudioKey (0x006) — ALL 187 records remain byte-identical to v98!
+    - ZERO touch to any of the 8 sealed bosses (8/8 LOCKED_OK).
+    """
+    NONE = 0xFFFFFFFF
+    f1100 = f32_word(1100.0)
+    f45 = f32_word(45.0)
+    b_04 = f32_word(0.4)
+    b_00 = f32_word(0.0)
+    empty_atom = 76
+    pres_atom = mg.append_string_atom("Presentation")
+    STR_BARANOR = 1154115  # verified existing pool atom b'Gondorian_Baranor\x00'
+
+    # 1. Expand !Source_IsShowdownNazgul [0x27800051] from 9 -> 10 (silences Orc Showdown VO for Baranor!)
+    cur_gc51 = [x for x in mg.get_array(0x27800051, 0x94E7CD80) if x != NONE]
+    assert len(cur_gc51) == 9, f"Expected 9 models in 0x27800051, got {len(cur_gc51)}"
+    if STR_BARANOR not in cur_gc51:
+        cur_gc51.append(STR_BARANOR)
+    assert mg.set_array(0x27800051, 0x94E7CD80, cur_gc51)
+    assert len(cur_gc51) == 10
+
+    # 2. Economical 95-bone Showdown (ONLY 3 in_skel_paths=True clips approved in Blender 5.3!)
+    #    Preserves 0x08901FFD and 0x08903E12 completely free for future captains!
+    bar_showdown_specs = (
+        (0x58F00D1F, 0x08902875, "BipInf_UnSheathe"),
+        (0x58F00CC9, 0x08902981, "dis_shwdwn_gond_A"),
+        (0x58F00D11, 0x089037C5, "dis_shwdwn_gond_B"),
+    )
+    for _atk_id, dst_ad, clip_name in bar_showdown_specs:
+        claim_orphan(dst_ad, "baranor")
+        mg.clone_record_from(dst_ad, 0x08900EFC)  # dc=54 clean Presentation AD template
+        assert mg.set_scalar(dst_ad, 0x87B8EE23, mg.append_string_atom(clip_name))
+        assert mg.set_scalar(dst_ad, 0xF304610B, pres_atom)
+        assert mg.set_scalar(dst_ad, 0x3B8F5733, b_04)
+        assert mg.set_scalar(dst_ad, 0x41EE9F8B, b_00)
+
+    bar_f5 = claim_orphan(0x0BA00195, "baranor")
+    mg.clone_record_from(bar_f5, 0x0BA039ED)
+    assert mg.set_scalar(bar_f5, 0x42C9D8AF, 1)
+    assert mg.set_scalar(bar_f5, 0xFD71EF03, 0xA6E02814)
+
+    wk_toa_pred = 0x9E80004D  # read-only reuse (TOA == 0x9DF00002)
+    bar_new_atks: list[int] = []
+    for atk_id, dst_ad, _clip_name in bar_showdown_specs:
+        atk = claim_orphan(atk_id, "baranor")
+        mg.clone_record_from(atk, 0x58F041B0)
+        assert mg.set_array(atk, 0xA7FE524E, [dst_ad])
+        assert mg.set_array(atk, 0xBABC0C3C, [wk_toa_pred])
+        assert mg.set_array(atk, 0x9E5ECDBE, [0x0C90030D])  # AI_Bip_Presentation
+        assert mg.set_array(atk, 0x02A91C5B, [0x9D400014])  # ActiveShowdownGiven_Distance
+        assert mg.set_array(atk, 0xCB52D163, [0x68300000])  # CanBeHitByProjectiles:No
+        assert mg.set_array(atk, 0x019C59D3, [0x74700000])  # ClearAllDOTBuffs:Clear
+        assert mg.set_array(atk, 0xF5F56F2A, [bar_f5])
+        bar_new_atks.append(atk)
+
+    bar_pres_pool = claim_orphan(0x52C000C4, "baranor")
+    mg.clone_record_from(bar_pres_pool, 0x52C0054A)
+    assert mg.set_array(bar_pres_pool, 0xE9B632DB, list(bar_new_atks))
+
+    bar_pres_node = claim_orphan(0x14200255, "baranor")
+    mg.clone_record_from(bar_pres_node, 0x142002A0)
+    assert mg.set_scalar(bar_pres_node, 0x2306F985, 1)
+    assert mg.set_scalar(bar_pres_node, 0x190951BF, 1)
+    assert mg.set_array(bar_pres_node, 0xE6A2E99F, [bar_pres_pool])
+
+    # Insert bar_pres_node at index 0 of 0x21F000DF.0xB73057C2 (keeping existing fallback nodes)
+    cur_pres = [x for x in mg.get_array(0x21F000DF, 0xB73057C2) if x != NONE and x != bar_pres_node]
+    assert mg.set_array(0x21F000DF, 0xB73057C2, [bar_pres_node] + cur_pres)
+
+    # 3. Condition Source_IsBaranor (0x278001F9 CharModel_PlayerOrcInfantry: native CharacterModel in v48c, 0-xref in v48c & v98!)
+    #    v100 boot-crash fix: NEVER reuse 0x27800170 (vanilla CharacterArea) or 0x27800001 (vanilla CharacterRoleList)!
+    gc_bar = claim_orphan(0x278001F9, "baranor")
+    mg.clone_record_from(gc_bar, 0x27800000)
+    assert mg.set_array(gc_bar, 0x94E7CD80, [STR_BARANOR])
+
+    cond_bar = claim_orphan(0x30600029, "baranor")
+    mg.clone_record_from(cond_bar, 0x3060043E)
+    assert mg.set_scalar(cond_bar, 0xF9408122, gc_bar)
+
+    # 4. Align the 4 native Baranor Showdown/Fight Pit DialogEvents for Combatant2_DialogEnd cut + subtitles
+    bar_shwdn_dlgs = (0x8EB01251, 0x8EB00947, 0x8EB00219, 0x8EB01F02)
+    for dref in bar_shwdn_dlgs:
+        assert mg.set_scalar(dref, 0x867E6D63, 1)
+        assert mg.set_scalar(dref, 0x96D5312C, 1)
+        assert mg.set_scalar(dref, 0x77495903, 1)
+        assert mg.set_scalar(dref, 0x4712593B, f1100)
+        assert mg.set_scalar(dref, 0xC927856F, f1100)
+        assert mg.set_scalar(dref, 0x5338B2FB, empty_atom)
+        assert mg.set_scalar(dref, 0xC0EFBE12, 1)
+
+    # Dedicated Showdown AudioHook.Action -> trigger 0x8EB01251 (dx_pr_fi_Charge_Baranor; DLL Shuffle Bags 4 buckets!)
+    bar_dlg_act = claim_orphan(0x84900691, "baranor")
+    mg.clone_record_from(bar_dlg_act, 0x84904184)
+    assert mg.set_scalar(bar_dlg_act, 0x55D509E8, 0x8EB01251)
+    assert mg.set_scalar(bar_dlg_act, 0x6E80C73A, b_00)
+    assert mg.set_scalar(bar_dlg_act, 0xB6EEBB3C, b_00)
+
+    bar_anim_hook = claim_orphan(0xA0D0022B, "baranor")
+    mg.clone_record_from(bar_anim_hook, 0xA0D041B1)
+    assert mg.set_array(bar_anim_hook, 0x2CBF6390, [cond_bar])
+    assert mg.set_scalar(bar_anim_hook, 0x0B1D03BD, 0x8490021C)
+
+    bar_dlg_hook = claim_orphan(0xA0D0022C, "baranor")
+    mg.clone_record_from(bar_dlg_hook, 0xA0D041B1)
+    assert mg.set_array(bar_dlg_hook, 0x2CBF6390, [cond_bar])
+    assert mg.set_scalar(bar_dlg_hook, 0x0B1D03BD, bar_dlg_act)
+
+    pr_anim_keys_all = (
+        0xA6E014E4, 0xA6E01C98, 0xA6E013E1, 0xA6E0304A,
+        0xA6E002C3, 0xA6E0038B, 0xA6E0432C, 0xA6E00F89,
+        0xA6E0079F, 0xA6E02663, 0xA6E00996, 0xA6E04817,
+        0xA6E00BA8, 0xA6E01242, 0xA6E0165B, 0xA6E015E6,
+        0xA6E01422, 0xA6E02887, 0xA6E00FFC, 0xA6E02AE2,
+        0xA6E002AA, 0xA6E00E70, 0xA6E042D5, 0xA6E021CB,
+        0xA6E01F81, 0xA6E03A11, 0xA6E03D90, 0xA6E041E5,
+        0xA6E00693, 0xA6E037E5, 0xA6E02174, 0xA6E045FB,
+        0xA6E000DA, 0xA6E01526, 0xA6E042FD, 0xA6E02274,
+        0xA6E03B81, 0xA6E0277C, 0xA6E03D32, 0xA6E02FC2,
+        0xA6E02286, 0xA6E03A22,
+    )
+    pr_anim_added = 0
+    for kref in pr_anim_keys_all:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != bar_anim_hook]
+        assert 0xA0D00229 in hooks, f"Missing 0xA0D00229 on PR key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D00229) + 1, bar_anim_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+        pr_anim_added += 1
+
+    pr_dlg_keys = (
+        0xA6E02C3C, 0xA6E00FE0, 0xA6E032D8, 0xA6E03F11,
+        0xA6E04249, 0xA6E02517, 0xA6E01358, 0xA6E036AB,
+        0xA6E00933, 0xA6E00915, 0xA6E0031D, 0xA6E03A58,
+        0xA6E02413, 0xA6E03159, 0xA6E046E5,
+        0xA6E02A7E, 0xA6E020A4, 0xA6E020A5, 0xA6E030EC,
+        0xA6E03C30, 0xA6E01112, 0xA6E01113,
+        0xA6E03A53, 0xA6E041A5, 0xA6E03344, 0xA6E028D3,
+        0xA6E03A98, 0xA6E01A02, 0xA6E029B5,
+    )
+    pr_dlg_added = 0
+    for kref in pr_dlg_keys:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != bar_dlg_hook]
+        assert 0xA0D0022A in hooks, f"Missing 0xA0D0022A on PR_Dialog key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D0022A) + 1, bar_dlg_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+        pr_dlg_added += 1
+
+    # 5. Option B scalable combat PT-BR voice key (0xA6E0000D, dc=1, 0-xref; ZERO touch to 0x006!)
+    #    Copies the 26 ReactMercKill + 6 NPCBleed PT-BR sound atoms verbatim into 1 private orphan DialogEvent (0x8EB00218).
+    #    DLL Hooked_PlayerCombatTick dispatches 0xA6E0000D via cached audioHookSys with 5s camp / 14s online CD & 45m range!
+    merckill_atoms = [x for x in mg.get_array(0x8EB00B03, 0x320EF441) if x != NONE]
+    bleed_atoms = [x for x in mg.get_array(0x8EB01549, 0x320EF441) if x != NONE]
+    bar_cbt_atoms = merckill_atoms + bleed_atoms
+    assert len(bar_cbt_atoms) >= 30, f"Unexpected Baranor combat atom count: {len(bar_cbt_atoms)}"
+
+    bar_vo_c_dlg = claim_orphan(0x8EB00218, "baranor")  # dx_SotPIsland_SC_010_WarchiefShowdown (0-xref, owner=8)
+    mg.clone_record_from(bar_vo_c_dlg, 0x8EB00A63)
+    assert mg.set_array(bar_vo_c_dlg, 0x320EF441, list(bar_cbt_atoms))
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4CED6E3A, b_00)   # cooldown enforced by DLL (5s camp / 14s online)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4712593B, f45)    # 45m max dist
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC927856F, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC0EFBE12, 1)      # subtitles ON
+    if mg.has_field(bar_vo_c_dlg, 0x587ADED5):
+        assert mg.set_scalar(bar_vo_c_dlg, 0x587ADED5, NONE)
+
+    bar_vo_c_act = claim_orphan(0x84900692, "baranor")
+    mg.clone_record_from(bar_vo_c_act, 0x849010A7)
+    assert mg.set_scalar(bar_vo_c_act, 0x55D509E8, bar_vo_c_dlg)
+
+    bar_vo_c_hk = claim_orphan(0xA0D0022D, "baranor")
+    mg.clone_record_from(bar_vo_c_hk, 0xA0D041B1)  # clean vc=4 dc=2 template (zero extra 0x306 conditions from 0xA0D00339!)
+    assert mg.set_scalar(bar_vo_c_hk, 0x0B1D03BD, bar_vo_c_act)
+    assert mg.set_array(bar_vo_c_hk, 0x2CBF6390, [cond_bar])
+
+    bar_vo_key = claim_orphan(0xA6E0000D, "baranor")  # dx_b_sbx_Mark_D3REa_Galadriel_01_d3 (native vc=1 dc=1, 0-xref, owner=8)
+    assert mg.set_array(bar_vo_key, 0x4EA9AD00, [bar_vo_c_hk])
+
+    return {
+        "v99_gc51_total": len(cur_gc51),
+        "v99_bar_pres_node": hex(bar_pres_node),
+        "v99_bar_shwdn_pool": len(bar_new_atks),
+        "v99_bar_ads_used": "0x08902875,0x08902981,0x089037C5 (0x08901FFD & 0x08903E12 FREE)",
+        "v99_pr_anim_added": pr_anim_added,
+        "v99_pr_dlg_added": pr_dlg_added,
+        "v99_vo_key": hex(bar_vo_key),
+        "v99_vo_dlg": hex(bar_vo_c_dlg),
+        "v99_vo_atoms": len(bar_cbt_atoms),
+        "v99_zero_006_touch": True,
+        "v100_gc_bar": hex(gc_bar),
+        "v100_restored_27800170": True,
+        "v100_hygienic_hooks": "0xA0D0022D(vc=4),0xA6E0000D(vc=1)",
+    }
+
+
+def patch_v101_baranor_base_voices_and_superarmor(mg: MutableGadb) -> dict[str, object]:
+    """v101: 100% base-campaign PT-BR Baranor voices (presentations_ptbr.arch06, ZERO DLC4!) +
+    real Super Armor (0x21F000DF.0x540E3618 = NONE like Annatar + Item_Resistant_Combat & Unbreakable in 0x48D00021).
+
+    - ZERO touch to Combat.Action.AudioKey (0x006) — 187/187 byte-identical to v98/v100!
+    - ZERO touch to v98 combat attacks, damages, Crossbow, Fire Bomb, or Fight Pit FP_ONLY entry (0x4A200031).
+    - ZERO touch to any of the 8 sealed bosses (8/8 LOCKED_OK).
+    - NO Item_SkipOnFireState [0x6E4001C8] (avoids Trait_Hate_Fire) and NO change to 0x3AA0000D.
+    """
+    NONE = 0xFFFFFFFF
+    f1100 = f32_word(1100.0)
+    f45 = f32_word(45.0)
+    b_00 = f32_word(0.0)
+
+    # 1. Base-campaign PT-BR voice atoms guaranteed inside presentations_ptbr.arch06 (10 atoms total!)
+    base_shwdn_dlgs = (
+        0x8EB01F02,  # dx_pr_sh_NPCSavior_Baranor (6 atoms _01.._06)
+        0x8EB01EEE,  # dx_Go015_010_020_Baranor (1 atom)
+        0x8EB01DC2,  # dx_Go015_120_010_Baranor (1 atom)
+        0x8EB02544,  # dx_GoS02_010_020_Baranor (1 atom)
+        0x8EB008E2,  # dx_Sh02_020_020_Baranor  (1 atom)
+    )
+    bar_base_atoms: list[int] = []
+    for dref in base_shwdn_dlgs:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x != NONE]
+        assert len(arr) >= 1, f"Empty 0x320EF441 on base DialogEvent 0x{dref:08X}"
+        bar_base_atoms.extend(arr)
+    assert len(bar_base_atoms) == 10, f"Expected 10 base-campaign PT-BR atoms, got {len(bar_base_atoms)}"
+
+    # Replace DLC4 atoms inside Option B combat DialogEvent (0x8EB00218) with the 10 base-campaign atoms
+    bar_vo_c_dlg = 0x8EB00218
+    assert mg.set_array(bar_vo_c_dlg, 0x320EF441, bar_base_atoms)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4CED6E3A, b_00)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4712593B, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC927856F, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC0EFBE12, 1)
+
+    # Repoint default Showdown action (0x84900691) to dx_pr_sh_NPCSavior_Baranor (0x8EB01F02)
+    assert mg.set_scalar(0x84900691, 0x55D509E8, 0x8EB01F02)
+
+    # Align the 5 base Showdown DialogEvents for audible PT-BR + subtitles + dynamic Combatant2_DialogEnd cut
+    for dref in base_shwdn_dlgs:
+        assert mg.set_scalar(dref, 0x867E6D63, 1)
+        assert mg.set_scalar(dref, 0x96D5312C, 1)
+        assert mg.set_scalar(dref, 0x77495903, 1)
+        assert mg.set_scalar(dref, 0x4712593B, f1100)
+        assert mg.set_scalar(dref, 0xC927856F, f1100)
+        assert mg.set_scalar(dref, 0xC0EFBE12, 1)
+
+    # 2. Real Super Armor: clear AI_Bip_States [0x14200393] on exclusive Baranor tree 0x21F000DF (matches Annatar!)
+    assert mg.set_scalar(0x21F000DF, 0x540E3618, NONE)
+
+    # 3. Add Item_Resistant_Combat (0x6E40078F) & Unbreakable (0x6E400AB9) to BOTH lists of 0x48D00021
+    bar_inv = 0x48D00021
+    sa_items = (0x6E40078F, 0x6E400AB9)
+    added_sa = 0
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(bar_inv, lhash) if x != NONE]
+        for it in sa_items:
+            if it not in cur:
+                cur.append(it)
+                added_sa += 1
+        assert mg.set_array(bar_inv, lhash, cur)
+
+    return {
+        "v101_base_atoms": len(bar_base_atoms),
+        "v101_shwdn_default": "0x8EB01F02",
+        "v101_states_cleared": True,
+        "v101_sa_items_added": added_sa,
+    }
+
+
+def patch_v102_baranor_clean_ptbr_audio_split(mg: MutableGadb) -> dict[str, object]:
+    """v102: Clean PT-BR audio split (ZERO DLC4, ZERO 16B stubs in Showdown, ZERO NPCSavior in combat):
+    - Showdown/Fight Pit: EXCLUSIVELY dx_pr_sh_NPCSavior_Baranor [0x8EB01F02] (6 real BKHD+RIFF lines in presentations_ptbr.arch06),
+      high priority (0x0FFFBED5 = 3), empty anim tag (0xB0913038 = ''), dist = 1100.0, Combatant2_DialogEnd flags ON.
+    - Open combat (Option B [0x8EB00218]): EXCLUSIVELY 36 curated base-campaign Gondor/Hunt/Combat atoms (External.pck/vo.pck):
+      Go015 (17) + Go01/Go04/Go05/GoS* (18) + dx_g_cbt_NPCReactRecruit_Baranor [0x8EB0102F] (1).
+      NO NPCSavior, NO Bl01 (Balrog), NO Sh02 (Shelob), NO DLC4!
+    - ZERO touch to 0x006 (187/187), ci=137 (16977), v98 combat/Fight Pit, v101 Super Armor (States=[] + items), or 8/8 LOCKED_OK.
+    """
+    NONE = 0xFFFFFFFF
+    f1100 = f32_word(1100.0)
+    f45 = f32_word(45.0)
+    b_00 = f32_word(0.0)
+    empty_atom = 76
+
+    # 1. Showdown/Fight Pit: exclusively 0x8EB01F02 with high priority (3) and clean anim field ('')
+    assert mg.set_scalar(0x84900691, 0x55D509E8, 0x8EB01F02)
+    assert mg.set_scalar(0x8EB01F02, 0x0FFFBED5, 3)
+    assert mg.set_scalar(0x8EB01F02, 0xB0913038, empty_atom)
+    assert mg.set_scalar(0x8EB01F02, 0x867E6D63, 1)
+    assert mg.set_scalar(0x8EB01F02, 0x96D5312C, 1)
+    assert mg.set_scalar(0x8EB01F02, 0x77495903, 1)
+    assert mg.set_scalar(0x8EB01F02, 0x4712593B, f1100)
+    assert mg.set_scalar(0x8EB01F02, 0xC927856F, f1100)
+    assert mg.set_scalar(0x8EB01F02, 0xC0EFBE12, 1)
+
+    # 2. Combat pool (Option B 0x8EB00218): 36 curated base-campaign Gondor/Hunt/Combat atoms (External.pck)
+    curated_cbt_dlgs = (
+        # Go015 (Warchief hunt, 17 unique non-_PR/non-OLD_ lines)
+        0x8EB01EEE, 0x8EB030EC, 0x8EB00919, 0x8EB01CDF, 0x8EB0387B, 0x8EB00318, 0x8EB010E4,
+        0x8EB03094, 0x8EB03E31, 0x8EB008C7, 0x8EB015C9, 0x8EB023AE,
+        0x8EB00027, 0x8EB00D62, 0x8EB01A89, 0x8EB028B9, 0x8EB01DC2,
+        # Go01 (7)
+        0x8EB01552, 0x8EB022E5, 0x8EB03FB0, 0x8EB01787, 0x8EB024B2, 0x8EB0313D, 0x8EB0185B,
+        # Go04 (6)
+        0x8EB02C2E, 0x8EB0238B, 0x8EB00AC4, 0x8EB017E3, 0x8EB025D9, 0x8EB00C73,
+        # Go05 (3) + GoS* (2)
+        0x8EB03317, 0x8EB02386, 0x8EB018FA, 0x8EB02544, 0x8EB00D7E,
+        # Native combat reaction (1)
+        0x8EB0102F,
+    )
+    cbt_atoms: list[int] = []
+    seen_atoms: set[int] = set()
+    for dref in curated_cbt_dlgs:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x != NONE and x != 0]
+        assert len(arr) >= 1, f"Empty 0x320EF441 on curated DialogEvent 0x{dref:08X}"
+        for a in arr:
+            if a not in seen_atoms:
+                seen_atoms.add(a)
+                cbt_atoms.append(a)
+    assert len(cbt_atoms) == 36, f"Expected 36 unique curated combat atoms, got {len(cbt_atoms)}"
+
+    # Confirm zero overlap with NPCSavior atoms
+    savior_atoms = {x for x in mg.get_array(0x8EB01F02, 0x320EF441) if x != NONE}
+    assert not (savior_atoms & seen_atoms), "NPCSavior atom leaked into 0x8EB00218!"
+
+    bar_vo_c_dlg = 0x8EB00218
+    assert mg.set_array(bar_vo_c_dlg, 0x320EF441, cbt_atoms)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x0FFFBED5, 3)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4CED6E3A, b_00)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4712593B, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC927856F, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC0EFBE12, 1)
+    assert mg.set_array(bar_vo_c_dlg, 0x587ADED5, [])
+
+    return {
+        "v102_shwdn_dlg": "0x8EB01F02(prio=3,anim='')",
+        "v102_cbt_atoms": len(cbt_atoms),
+        "v102_npcsavior_in_cbt": 0,
+    }
+
+
+def patch_v103_baranor_curated_ptbr_lines(mg: MutableGadb) -> dict[str, object]:
+    """v103: Curated PT-BR voice lines approved by Rafael from hotchunk string.strdb:
+    - Open combat (0x8EB00218): EXACTLY 23 curated atoms (15 Table A + 8 Table C), removing A#20, A#24, mission/Guardian lines.
+    - Showdown (0x8EB01F02): EXACTLY 9 atoms (Option 2: 3 guaranteed NPCSavior _02/_05/_06 + 6 External.pck taunts).
+    - ZERO touch to 0x006 (187/187), ci=137 (16977), v98 combat/Fight Pit, v101 Super Armor, v102 audio infra, or 8/8 LOCKED_OK.
+    """
+    NONE = 0xFFFFFFFF
+    f1100 = f32_word(1100.0)
+    f45 = f32_word(45.0)
+    b_00 = f32_word(0.0)
+    empty_atom = 76
+
+    def read_pool_str(atom_off: int) -> str:
+        if atom_off < mg.fg.pool_size:
+            abs_off = mg.fg.pool_start + atom_off
+            end = mg.fg.raw.find(b"\x00", abs_off, mg.fg.pool_end)
+            return bytes(mg.fg.raw[abs_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+        ep_off = atom_off - mg.fg.pool_size
+        end = mg.fg.extra_pool.find(b"\x00", ep_off)
+        return bytes(mg.fg.extra_pool[ep_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+
+    def collect_unique_atoms(dlg_refs: tuple[int, ...]) -> list[int]:
+        out: list[int] = []
+        seen: set[int] = set()
+        for dref in dlg_refs:
+            arr = [x for x in mg.get_array(dref, 0x320EF441) if x != NONE and x != 0]
+            assert len(arr) == 1, f"Expected 1 atom on 0x{dref:08X}, got {len(arr)}"
+            for a in arr:
+                if a not in seen:
+                    seen.add(a)
+                    out.append(a)
+        return out
+
+    # 1. Open combat (0x8EB00218): EXACTLY 23 curated atoms (15 Table A + 8 Table C)
+    curated_cbt_table_a = (
+        0x8EB01CDF,  # dx_Go015_020a_010_Baranor
+        0x8EB0387B,  # dx_Go015_020a_030_Baranor
+        0x8EB00318,  # dx_Go015_020a_040_Baranor
+        0x8EB010E4,  # dx_Go015_020a_050_Baranor
+        0x8EB03094,  # dx_Go015_020b_010_Baranor
+        0x8EB03E31,  # dx_Go015_020b_020_Baranor
+        0x8EB008C7,  # dx_Go015_020b_030_Baranor
+        0x8EB015C9,  # dx_Go015_020b_040_Baranor
+        0x8EB023AE,  # dx_Go015_020b_050_Baranor
+        0x8EB024B2,  # dx_Go01_010b_180_Baranor
+        0x8EB0313D,  # dx_Go01_010b_190_Baranor
+        0x8EB00AC4,  # dx_Go04_020d_010_Baranor
+        0x8EB017E3,  # dx_Go04_020d_020_Baranor
+        0x8EB025D9,  # dx_Go04_020d_030_Baranor
+        0x8EB02386,  # dx_Go05_030b_010_Baranor
+    )
+    curated_cbt_table_c = (
+        0x8EB00AFF,  # dx_Bl01_040_060_Baranor
+        0x8EB02611,  # dx_Bl01_040_030_Baranor
+        0x8EB02809,  # dx_Bl01_010_020_Baranor
+        0x8EB02BDB,  # dx_Bl01_020_010_Baranor
+        0x8EB032DE,  # dx_Bl01_040_040_Baranor
+        0x8EB0408E,  # dx_Bl01_040_050_Baranor
+        0x8EB01A14,  # dx_Bl01_010_010_Baranor
+        0x8EB02EF1,  # dx_Sh02_050_010_Baranor
+    )
+    cbt_atoms = collect_unique_atoms(curated_cbt_table_a + curated_cbt_table_c)
+    assert len(cbt_atoms) == 23, f"Expected 23 curated combat atoms, got {len(cbt_atoms)}"
+    cbt_names = [read_pool_str(a) for a in cbt_atoms]
+    assert not any("NPCSavior" in s or "D4" in s for s in cbt_names), f"Forbidden atom in combat pool: {cbt_names}"
+
+    bar_vo_c_dlg = 0x8EB00218
+    assert mg.set_array(bar_vo_c_dlg, 0x320EF441, cbt_atoms)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x0FFFBED5, 3)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4CED6E3A, b_00)
+    assert mg.set_scalar(bar_vo_c_dlg, 0x4712593B, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC927856F, f45)
+    assert mg.set_scalar(bar_vo_c_dlg, 0xC0EFBE12, 1)
+    assert mg.set_array(bar_vo_c_dlg, 0x587ADED5, [])
+
+    # 2. Showdown / Fight Pit (0x8EB01F02): EXACTLY 9 atoms (NPCSavior _02/_05/_06 + 6 External.pck taunts)
+    orig_savior = [x for x in mg.get_array(0x8EB01F02, 0x320EF441) if x != NONE and x != 0]
+    keep_savior_suffixes = ("_02", "_05", "_06")
+    kept_savior = [a for a in orig_savior if read_pool_str(a).endswith(keep_savior_suffixes)]
+    assert len(kept_savior) == 3, f"Expected 3 NPCSavior atoms (_02/_05/_06), got {kept_savior}"
+    shwdn_taunt_dlgs = (
+        0x8EB03E31,  # dx_Go015_020b_020_Baranor
+        0x8EB008C7,  # dx_Go015_020b_030_Baranor
+        0x8EB015C9,  # dx_Go015_020b_040_Baranor
+        0x8EB025D9,  # dx_Go04_020d_030_Baranor
+        0x8EB00AFF,  # dx_Bl01_040_060_Baranor
+        0x8EB02EF1,  # dx_Sh02_050_010_Baranor
+    )
+    shwdn_extra = collect_unique_atoms(shwdn_taunt_dlgs)
+    assert len(shwdn_extra) == 6
+    shwdn_atoms = kept_savior + shwdn_extra
+    assert len(shwdn_atoms) == 9 and len(set(shwdn_atoms)) == 9
+
+    assert mg.set_scalar(0x84900691, 0x55D509E8, 0x8EB01F02)
+    assert mg.set_array(0x8EB01F02, 0x320EF441, shwdn_atoms)
+    assert mg.set_scalar(0x8EB01F02, 0x0FFFBED5, 3)
+    assert mg.set_scalar(0x8EB01F02, 0xB0913038, empty_atom)
+    assert mg.set_scalar(0x8EB01F02, 0x867E6D63, 1)
+    assert mg.set_scalar(0x8EB01F02, 0x96D5312C, 1)
+    assert mg.set_scalar(0x8EB01F02, 0x77495903, 1)
+    assert mg.set_scalar(0x8EB01F02, 0x4712593B, f1100)
+    assert mg.set_scalar(0x8EB01F02, 0xC927856F, f1100)
+    assert mg.set_scalar(0x8EB01F02, 0xC0EFBE12, 1)
+
+    return {
+        "v103_cbt_atoms": len(cbt_atoms),
+        "v103_shwdn_atoms": len(shwdn_atoms),
+        "v103_shwdn_savior": 3,
+        "v103_shwdn_ext_taunts": 6,
+    }
+
+
+def patch_v104_idril_captain(mg: MutableGadb) -> dict[str, object]:
+    """v104: Captain #10 — Idril (Gondorian_Idril [0x851000AA], 90-bone idril_base.skel / 82 shared core bones).
+
+    - Preload Server.NPCBundle:Idril [0x11700038] in World_Common_Load [0x84200065] (13 -> 14 bundles).
+    - Super Armor (States=[], WeaponSwitching=[], Fight Pit 0x3B143CD9=True) + agile 16 AI_Idril_* attacks
+      + standing executions (cloned 0x14200252 -> RO 0x52C0007E, pri=5) + ThrowingAxe + Fem_Base02_Idle UI pose.
+    - Option B scalable PT-BR voices (ZERO touch to 0x006 187/187!): 0xA6E00014(dc=1)->0xA0D00348(vc=4)->0x84900694->0x8EB00D32 (11 exact atoms).
+    - Showdown (0x8EB0000D): 8 exact atoms (NPCSavior _02/_06 + 6 External.pck taunts), reuses Baranor's 3 dc=54 ADs RO (2 free slots intact!).
+    - ZERO touch to 9/9 sealed bosses (incl. Baranor!), ci=137 (16977), 0x4A200031, 0x571000D7, 0x08900001, 0x27800001, 0x76F00000.
+    """
+    NONE = 0xFFFFFFFF
+    f1100 = f32_word(1100.0)
+    f45 = f32_word(45.0)
+    b_00 = f32_word(0.0)
+    empty_atom = 76
+    STR_IDRIL = mg.append_string_atom("Gondorian_Idril")
+
+    def read_pool_str(atom_off: int) -> str:
+        if atom_off < mg.fg.pool_size:
+            abs_off = mg.fg.pool_start + atom_off
+            end = mg.fg.raw.find(b"\x00", abs_off, mg.fg.pool_end)
+            return bytes(mg.fg.raw[abs_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+        ep_off = atom_off - mg.fg.pool_size
+        end = mg.fg.extra_pool.find(b"\x00", ep_off)
+        return bytes(mg.fg.extra_pool[ep_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+
+    # 1. Preload Idril [0x11700038] in World_Common_Load [0x84200065] (13 -> 14 bundles)
+    idril_model = 0x851000AA
+    idril_bundle = 0x11700038
+    idril_tree = claim_orphan(0x21F00026, "idril")  # xrefs=2: GP_Idril + Gondorian_Idril (exclusive!)
+    idril_inv = claim_orphan(0x48D0000E, "idril")   # xrefs=1 (exclusive!)
+    wcl_list = [x for x in mg.get_array(0x84200065, 0x7AB8B862) if x != NONE]
+    assert len(wcl_list) == 13, f"Expected 13 bundles in World_Common_Load, got {len(wcl_list)}"
+    if idril_bundle not in wcl_list:
+        wcl_list.append(idril_bundle)
+    assert mg.set_array(0x84200065, 0x7AB8B862, wcl_list)
+    assert len(wcl_list) == 14
+
+    # 2. Expand !Source_IsShowdownNazgul [0x27800051] 10 -> 11 ('Gondorian_Idril') to silence Orc Showdown VO
+    cur_gc51 = [x for x in mg.get_array(0x27800051, 0x94E7CD80) if x != NONE]
+    assert len(cur_gc51) == 10, f"Expected 10 models in 0x27800051, got {len(cur_gc51)}"
+    if STR_IDRIL not in cur_gc51:
+        cur_gc51.append(STR_IDRIL)
+    assert mg.set_array(0x27800051, 0x94E7CD80, cur_gc51)
+    assert len(cur_gc51) == 11
+
+    # 3. Stats clones (0x326001C9/CA are shared with Castamir -> NEVER mutate them!)
+    id_hp = claim_orphan(0x32600005, "idril")
+    mg.clone_record_from(id_hp, 0x32600025)
+    assert mg.set_scalar(id_hp, 0xBDD44FBB, f32_word(90000.0))
+
+    id_dmg_m = claim_orphan(0x32600006, "idril")
+    mg.clone_record_from(id_dmg_m, 0x326001C9)
+    assert mg.set_scalar(id_dmg_m, 0xBDD44FBB, f32_word(7500.0))
+
+    id_dmg_r = claim_orphan(0x32600009, "idril")
+    mg.clone_record_from(id_dmg_r, 0x326001CA)
+    assert mg.set_scalar(id_dmg_r, 0xBDD44FBB, f32_word(5500.0))
+
+    cur_stats = [x for x in mg.get_array(idril_inv, 0x88679579) if x != NONE]
+    stat_repl = {0x32600025: id_hp, 0x326001C9: id_dmg_m, 0x326001CA: id_dmg_r}
+    new_stats = [stat_repl.get(x, x) for x in cur_stats]
+    assert id_hp in new_stats and id_dmg_m in new_stats and id_dmg_r in new_stats
+    assert mg.set_array(idril_inv, 0x88679579, new_stats)
+
+    # 4. InventorySetup (both lists): keep Idril_Hair/Longsword/ThrowingAxe/Stealth/Immune_Fire,
+    #    drop Item_InfiniteBleedOut (0x6E401417), add Super Armor + immunities + CounterBlock_1/2 (NO SkipOnFire!).
+    id_add_items = (
+        0x6E40078F,  # Item_Resistant_Combat
+        0x6E400AB9,  # Unbreakable
+        0x6E4000E3,  # Item_Immune_Fire
+        0x6E400397,  # Item_Immune_Poison
+        0x6E40091E,  # Item_Immune_Ranged
+        0x6E400B71,  # Item_Immune_GrabKnockdown
+        0xA85000FC,  # CounterBlock_1
+        0xA85000FD,  # CounterBlock_2
+    )
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(idril_inv, lhash) if x != NONE and x != 0x6E401417]
+        for it in id_add_items:
+            if it not in cur:
+                cur.append(it)
+        assert 0x6E40080D in cur, "Idril_Hair missing from InventorySetup!"
+        assert 0x6E4001C8 not in cur, "Item_SkipOnFireState must NOT be added!"
+        assert mg.set_array(idril_inv, lhash, cur)
+
+    # 5. Combat.Tree:AI_Gondorian_Idril [0x21F00026] — Super Armor + Fight Pit + agile native attacks + standing IK
+    assert mg.set_scalar(idril_tree, 0x745C1217, 1)           # CanBecomeFactionMember = True
+    assert mg.set_scalar(idril_tree, 0xACDEB7B3, 0x64800070)  # AI.Template:Gondorian_Idril (NOT 0x64800051 Cinematics!)
+    assert mg.set_scalar(idril_tree, 0xB515B665, 0x2F500000)  # Combat.XPSetup:Orc
+    assert mg.set_scalar(idril_tree, 0xC65536F9, 0x35200114)  # Assault_Capture_Off_Rate
+    assert mg.set_scalar(idril_tree, 0xCA514967, 0x35200234)  # Assault_Capture_Def_Rate
+    assert mg.set_scalar(idril_tree, 0x540E3618, NONE)        # States = [] (real Super Armor!)
+    assert mg.set_array(idril_tree, 0x339A9805, [])           # WeaponSwitching = []
+    assert mg.set_scalar(idril_tree, 0x3B143CD9, 1)           # Fight Pit = True
+    assert mg.set_scalar(idril_tree, 0x2F4CD573, 0xA730000D)  # Combat.Threat:AI_Base (RO)
+
+    # Clean recoil list (keep AI_Gondorian_Recoil_Counters [0x142004E7] RO + standard biped reactions, drop BleedOut/OnFire/TrackerTrap)
+    assert mg.set_array(idril_tree, 0x8BE6057F, [
+        0x142004E7, 0x1420055B, 0x14200384, 0x14200445, 0x142003D8, 0x1420005D,
+    ])
+
+    # Clone agile AI_Gondorian_MeleeAttacks (16 native AI_Idril_* attacks) -> 0x14200250 + pool 0x52C000C5
+    # (Leaves 0x142000C7 / 0x52C000B6 untouched for Castamir!)
+    id_melee_pool = claim_orphan(0x52C000C5, "idril")
+    mg.clone_record_from(id_melee_pool, 0x52C000B6)
+    id_melee_node = claim_orphan(0x14200250, "idril")
+    mg.clone_record_from(id_melee_node, 0x142000C7)
+    assert mg.set_array(id_melee_node, 0xE6A2E99F, [id_melee_pool])
+    assert mg.set_scalar(id_melee_node, 0x9E810EAA, 5)  # active attack category
+
+    # Clone standing execution/decap node (0x14200165 -> 0x14200252, reuses RO 0x52C0007E cleanly, pri=5)
+    id_ik_node = claim_orphan(0x14200252, "idril")
+    mg.clone_record_from(id_ik_node, 0x14200165)
+    assert mg.set_scalar(id_ik_node, 0x9E810EAA, 5)  # active attack category (never 6!)
+
+    # Reorder Combat.Tree node list: agile melee + standing IK + remaining (drop shared 0x142001A0 & 0x142000C7)
+    old_nodes = [x for x in mg.get_array(idril_tree, 0xC016C081) if x != NONE]
+    rest_nodes = [n for n in old_nodes if n not in (0x142000C7, 0x142001A0, id_melee_node, id_ik_node)]
+    assert mg.set_array(idril_tree, 0xC016C081, [id_melee_node, id_ik_node] + rest_nodes)
+
+    # 6. Character.Models:Gondorian_Idril [0x851000AA]
+    assert mg.set_scalar(idril_model, 0x588838FB, NONE)
+    assert mg.set_scalar(idril_model, 0x2814F9A6, mg.append_string_atom("GP_Idril"))
+    assert mg.set_scalar(idril_model, 0x23E1C880, 0)
+
+    # 7. Dedicated Faction.Role + Army UI pose (Fem_Base02_Idle — distinct from Baranor's Role_Unkillable_Merc!)
+    id_role = claim_orphan(0x87A0027A, "idril")
+    mg.clone_record_from(id_role, 0x87A00036)  # _Role_EmptyString
+
+    id_ui_pred = claim_orphan(0x3C500038, "idril")
+    mg.clone_record_from(id_ui_pred, 0x3C500009)
+    assert mg.set_array(id_ui_pred, 0x64303510, [0x571000D7])  # Gondorian_Only (shared RO)
+    assert mg.set_scalar(id_ui_pred, 0x4179DD96, id_role)
+
+    id_hui = claim_orphan(0x3EB00143, "idril")
+    mg.clone_record_from(id_hui, 0x3EB00256)
+    assert mg.set_scalar(id_hui, 0x2EF7AD51, mg.append_string_atom("Fem_Base02_Idle"))
+
+    id_choice = claim_orphan(0x0E50001A, "idril")
+    mg.clone_record_from(id_choice, 0x0E500417)
+    assert mg.set_scalar(id_choice, 0xF6BB663F, id_ui_pred)
+    assert mg.set_scalar(id_choice, 0x06E938D4, id_hui)
+    assert mg.set_scalar(id_choice, 0x5A50498D, NONE)
+
+    for grp_ref in (0x9BD00044, 0x9BD0003D, 0x9BD0003E, 0x9BD00088, 0x9BD00089):
+        cur = [x for x in mg.get_array(grp_ref, 0xA1894FC9) if x != NONE and x != id_choice]
+        assert mg.set_array(grp_ref, 0xA1894FC9, [id_choice] + cur)
+
+    # 8. Showdown animations (reuses Baranor's 3 validated dc=54 ADs & f5f5 READ-ONLY -> 2 free dc=54 intact!)
+    id_shwdn_specs = (
+        (0x58F00E2F, 0x08902875),  # BipInf_UnSheathe (RO)
+        (0x58F00E7E, 0x08902981),  # dis_shwdwn_gond_A (RO)
+        (0x58F00E9A, 0x089037C5),  # dis_shwdwn_gond_B (RO)
+    )
+    id_shwdn_atks: list[int] = []
+    for atk_id, ro_ad in id_shwdn_specs:
+        atk = claim_orphan(atk_id, "idril")
+        mg.clone_record_from(atk, 0x58F041B0)
+        assert mg.set_array(atk, 0xA7FE524E, [ro_ad])
+        assert mg.set_array(atk, 0xBABC0C3C, [0x9E80004D])  # wk_toa_pred (RO)
+        assert mg.set_array(atk, 0x9E5ECDBE, [0x0C90030D])  # AI_Bip_Presentation
+        assert mg.set_array(atk, 0x02A91C5B, [0x9D400014])  # ActiveShowdownGiven_Distance
+        assert mg.set_array(atk, 0xCB52D163, [0x68300000])  # CanBeHitByProjectiles:No
+        assert mg.set_array(atk, 0x019C59D3, [0x74700000])  # ClearAllDOTBuffs:Clear
+        assert mg.set_array(atk, 0xF5F56F2A, [0x0BA00195])  # Baranor f5f5 (RO)
+        id_shwdn_atks.append(atk)
+
+    id_pres_pool = claim_orphan(0x52C000C7, "idril")
+    mg.clone_record_from(id_pres_pool, 0x52C0054A)
+    assert mg.set_array(id_pres_pool, 0xE9B632DB, list(id_shwdn_atks))
+
+    id_pres_node = claim_orphan(0x142002DC, "idril")
+    mg.clone_record_from(id_pres_node, 0x142002A0)
+    assert mg.set_scalar(id_pres_node, 0x2306F985, 1)
+    assert mg.set_scalar(id_pres_node, 0x190951BF, 1)
+    assert mg.set_array(id_pres_node, 0xE6A2E99F, [id_pres_pool])
+
+    cur_pres = [x for x in mg.get_array(idril_tree, 0xB73057C2) if x != NONE and x != id_pres_node]
+    assert mg.set_array(idril_tree, 0xB73057C2, [id_pres_node] + cur_pres)
+
+    # 9. PT-BR Curated Voices (Option B: ZERO touch to 0x006!) + Showdown (0x8EB0000D, 8 exact atoms!)
+    def atom_by_suffix(dref: int, suffixes: tuple[str, ...]) -> list[int]:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x != NONE and x != 0]
+        picked = [a for a in arr if read_pool_str(a).endswith(suffixes)]
+        assert len(picked) == len(suffixes), f"Suffix mismatch on 0x{dref:08X}: want {suffixes}, got {[read_pool_str(a) for a in picked]}"
+        return picked
+
+    def single_atom(dref: int) -> int:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x != NONE and x != 0]
+        assert len(arr) == 1, f"Expected 1 atom on 0x{dref:08X}, got {len(arr)}"
+        return arr[0]
+
+    # Collect BEFORE mutating 0x8EB0000D!
+    cbt_atoms = [
+        single_atom(0x8EB00543),  # dx_In01_125_010_Idril
+        single_atom(0x8EB01543),  # dx_Go01_010a_170_Idril
+        single_atom(0x8EB00AA7),  # dx_Go01_010a_150_Idril
+        single_atom(0x8EB0100E),  # dx_Go05_040a_010_Idril
+        *atom_by_suffix(0x8EB00532, ("_010_Idril", "_030_Idril")),  # NO _020!
+        single_atom(0x8EB0173B),  # dx_Go01_010_130_Idril
+        single_atom(0x8EB01F13),  # dx_Go03_030c_040_Idril
+        single_atom(0x8EB014F2),  # dx_GoS03_060_010_Idril
+        *atom_by_suffix(0x8EB02212, ("_04", "_06")),  # NO _01/_02/_03/_05!
+    ]
+    assert len(cbt_atoms) == 11 and len(set(cbt_atoms)) == 11
+
+    shwdn_atoms = [
+        *atom_by_suffix(0x8EB0000D, ("_02", "_06")),  # guaranteed BKHD+RIFF (NO _01/_03/_04/_05!)
+        single_atom(0x8EB00543),  # dx_In01_125_010_Idril
+        single_atom(0x8EB00AA7),  # dx_Go01_010a_150_Idril
+        single_atom(0x8EB0100E),  # dx_Go05_040a_010_Idril
+        *atom_by_suffix(0x8EB00532, ("_010_Idril", "_030_Idril")),
+        single_atom(0x8EB014F2),  # dx_GoS03_060_010_Idril
+    ]
+    assert len(shwdn_atoms) == 8 and len(set(shwdn_atoms)) == 8
+
+    # Update Showdown DialogEvent 0x8EB0000D
+    assert mg.set_array(0x8EB0000D, 0x320EF441, shwdn_atoms)
+    assert mg.set_scalar(0x8EB0000D, 0x0FFFBED5, 3)
+    assert mg.set_scalar(0x8EB0000D, 0xB0913038, empty_atom)
+    assert mg.set_scalar(0x8EB0000D, 0x867E6D63, 1)
+    assert mg.set_scalar(0x8EB0000D, 0x96D5312C, 1)
+    assert mg.set_scalar(0x8EB0000D, 0x77495903, 1)
+    assert mg.set_scalar(0x8EB0000D, 0x4712593B, f1100)
+    assert mg.set_scalar(0x8EB0000D, 0xC927856F, f1100)
+    assert mg.set_scalar(0x8EB0000D, 0x5338B2FB, empty_atom)
+    assert mg.set_scalar(0x8EB0000D, 0xC0EFBE12, 1)
+
+    # Source_IsIdril (0x27800334: vanilla CharacterModel, 0-xref in v48c & v103!)
+    gc_idril = claim_orphan(0x27800334, "idril")
+    mg.clone_record_from(gc_idril, 0x27800000)
+    assert mg.set_array(gc_idril, 0x94E7CD80, [STR_IDRIL])
+
+    cond_idril = claim_orphan(0x3060002B, "idril")
+    mg.clone_record_from(cond_idril, 0x3060043E)
+    assert mg.set_scalar(cond_idril, 0xF9408122, gc_idril)
+
+    # Showdown Action + PR hooks
+    id_dlg_act = claim_orphan(0x84900693, "idril")
+    mg.clone_record_from(id_dlg_act, 0x84904184)
+    assert mg.set_scalar(id_dlg_act, 0x55D509E8, 0x8EB0000D)
+    assert mg.set_scalar(id_dlg_act, 0x6E80C73A, b_00)
+    assert mg.set_scalar(id_dlg_act, 0xB6EEBB3C, b_00)
+
+    id_anim_hook = claim_orphan(0xA0D0075A, "idril")
+    mg.clone_record_from(id_anim_hook, 0xA0D041B1)
+    assert mg.set_array(id_anim_hook, 0x2CBF6390, [cond_idril])
+    assert mg.set_scalar(id_anim_hook, 0x0B1D03BD, 0x8490021C)
+
+    id_dlg_hook = claim_orphan(0xA0D00A59, "idril")
+    mg.clone_record_from(id_dlg_hook, 0xA0D041B1)
+    assert mg.set_array(id_dlg_hook, 0x2CBF6390, [cond_idril])
+    assert mg.set_scalar(id_dlg_hook, 0x0B1D03BD, id_dlg_act)
+
+    pr_anim_keys_all = (
+        0xA6E014E4, 0xA6E01C98, 0xA6E013E1, 0xA6E0304A,
+        0xA6E002C3, 0xA6E0038B, 0xA6E0432C, 0xA6E00F89,
+        0xA6E0079F, 0xA6E02663, 0xA6E00996, 0xA6E04817,
+        0xA6E00BA8, 0xA6E01242, 0xA6E0165B, 0xA6E015E6,
+        0xA6E01422, 0xA6E02887, 0xA6E00FFC, 0xA6E02AE2,
+        0xA6E002AA, 0xA6E00E70, 0xA6E042D5, 0xA6E021CB,
+        0xA6E01F81, 0xA6E03A11, 0xA6E03D90, 0xA6E041E5,
+        0xA6E00693, 0xA6E037E5, 0xA6E02174, 0xA6E045FB,
+        0xA6E000DA, 0xA6E01526, 0xA6E042FD, 0xA6E02274,
+        0xA6E03B81, 0xA6E0277C, 0xA6E03D32, 0xA6E02FC2,
+        0xA6E02286, 0xA6E03A22,
+    )
+    for kref in pr_anim_keys_all:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != id_anim_hook]
+        assert 0xA0D0022B in hooks, f"Missing 0xA0D0022B on PR key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D0022B) + 1, id_anim_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+
+    pr_dlg_keys = (
+        0xA6E02C3C, 0xA6E00FE0, 0xA6E032D8, 0xA6E03F11,
+        0xA6E04249, 0xA6E02517, 0xA6E01358, 0xA6E036AB,
+        0xA6E00933, 0xA6E00915, 0xA6E0031D, 0xA6E03A58,
+        0xA6E02413, 0xA6E03159, 0xA6E046E5,
+        0xA6E02A7E, 0xA6E020A4, 0xA6E020A5, 0xA6E030EC,
+        0xA6E03C30, 0xA6E01112, 0xA6E01113,
+        0xA6E03A53, 0xA6E041A5, 0xA6E03344, 0xA6E028D3,
+        0xA6E03A98, 0xA6E01A02, 0xA6E029B5,
+    )
+    for kref in pr_dlg_keys:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != id_dlg_hook]
+        assert 0xA0D0022C in hooks, f"Missing 0xA0D0022C on PR_Dialog key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D0022C) + 1, id_dlg_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+
+    # Option B Combat Voice chain: 0xA6E00014(dc=1) -> 0xA0D00348(vc=4) -> 0x84900694 -> 0x8EB00D32 (11 atoms)
+    id_vo_dlg = claim_orphan(0x8EB00D32, "idril")  # wld_felbeast_flyby (0-xref, dc=23)
+    mg.clone_record_from(id_vo_dlg, 0x8EB00A63)
+    assert mg.set_array(id_vo_dlg, 0x320EF441, cbt_atoms)
+    assert mg.set_scalar(id_vo_dlg, 0x0FFFBED5, 3)
+    assert mg.set_scalar(id_vo_dlg, 0x4CED6E3A, b_00)
+    assert mg.set_scalar(id_vo_dlg, 0x4712593B, f45)
+    assert mg.set_scalar(id_vo_dlg, 0xC927856F, f45)
+    assert mg.set_scalar(id_vo_dlg, 0xC0EFBE12, 1)
+    assert mg.set_array(id_vo_dlg, 0x587ADED5, [])
+
+    id_vo_act = claim_orphan(0x84900694, "idril")
+    mg.clone_record_from(id_vo_act, 0x849010A7)
+    assert mg.set_scalar(id_vo_act, 0x55D509E8, id_vo_dlg)
+
+    id_vo_hk = claim_orphan(0xA0D00348, "idril")
+    mg.clone_record_from(id_vo_hk, 0xA0D041B1)
+    assert mg.set_scalar(id_vo_hk, 0x0B1D03BD, id_vo_act)
+    assert mg.set_array(id_vo_hk, 0x2CBF6390, [cond_idril])
+
+    id_vo_key = claim_orphan(0xA6E00014, "idril")  # cbt_sync_stab_dry (0-xref, dc=1)
+    assert mg.set_array(id_vo_key, 0x4EA9AD00, [id_vo_hk])
+
+    return {
+        "v104_wcl_count": len(wcl_list),
+        "v104_gc51_total": len(cur_gc51),
+        "v104_id_hp": 90000.0,
+        "v104_id_dmg_m": 7500.0,
+        "v104_id_dmg_r": 5500.0,
+        "v104_id_role": f"0x{id_role:08X}",
+        "v104_id_ui": "Fem_Base02_Idle",
+        "v104_id_cbt_atoms": len(cbt_atoms),
+        "v104_id_shwdn_atoms": len(shwdn_atoms),
+        "v104_id_vo_key": f"0x{id_vo_key:08X}",
+        "v104_id_vo_dlg": f"0x{id_vo_dlg:08X}",
+        "v104_id_gc": f"0x{gc_idril:08X}",
+    }
+
+
+def patch_v105_idril_complete(mg: MutableGadb, idril_savior_020306: list[int], enable_smoke: bool = True, enable_axe: bool = True) -> dict[str, object]:
+    """v105: Complete Captain #10 Idril (Super Armor + ThrowingAxe 4-25m + High Executions + Sup_Smoke PF-safe + 100% RIFF Showdown).
+
+    - ZERO touch to 9/9 sealed bosses, 0x006 (187/187), ci=137 (16977), 2 free dc=54 slots (0x08901FFD, 0x08903E12).
+    - ZERO touch to shared RO records: 0x52C0007E, 0x52C00022, 0x186000A7, 0x142000F8, 0x4A200031, 0x571000D7, 0x08900001, 0x27800001.
+    - All new attacks/AOEs/ticks use exclusive 0-xref clones locked to Alignment = PlayerFollower (0x64A0000B).
+    """
+    NONE = 0xFFFFFFFF
+    ALIGN_PF = 0x64A0000B
+    id_tree = 0x21F00026
+    id_inv = 0x48D0000E
+    id_melee_pool = 0x52C000C5
+
+    def read_pool_str(atom_off: int) -> str:
+        if atom_off < mg.fg.pool_size:
+            abs_off = mg.fg.pool_start + atom_off
+            end = mg.fg.raw.find(b"\x00", abs_off, mg.fg.pool_end)
+            return bytes(mg.fg.raw[abs_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+        ep_off = atom_off - mg.fg.pool_size
+        end = mg.fg.extra_pool.find(b"\x00", ep_off)
+        return bytes(mg.fg.extra_pool[ep_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+
+    # 1. Super Armor Real (drop AI_Bip_Recoil / AI_Infantry_Recoil / AI_Bip_Ambient_Recoil -> exact Baranor 4 safe nodes)
+    assert mg.set_array(id_tree, 0x8BE6057F, [
+        0x142003B6,  # AI_Bip_Recoil_BleedOut (RO)
+        0x142004E7,  # AI_Gondorian_Recoil_Counters (RO)
+        0x1420055B,  # AI_Bip_Grabbed_Recoils (RO)
+        0x14200384,  # AI_Bip_Recoil_TrollGrabbed (RO)
+    ])
+    assert mg.set_scalar(id_tree, 0x9C6644DA, 0x3AA0000D)  # AI_BlackHand1_RecoilCounter (RO)
+    assert mg.set_scalar(id_tree, 0x308F091F, NONE)
+    assert mg.set_scalar(id_tree, 0xFD00997D, NONE)
+    assert mg.set_scalar(id_tree, 0xC4BFB7C9, NONE)
+    assert mg.set_scalar(id_tree, 0x30C0534A, 0x70E00000)  # BlackHand_CirclePolicy (RO)
+    assert mg.set_scalar(id_tree, 0xBF882C20, 0x8D70000A)  # Biped (RO)
+    assert mg.set_scalar(id_tree, 0x82279A03, 0x7F200014)  # BipVsBip (RO)
+
+    # Fix InventorySetup: replace wrong-category 0xA85000FC/D with real Inventory.Item 0x6E400C3B/C + 4 missing immunities
+    id_add_fix = (
+        0x6E400C3B,  # CounterBlock_1 (Inventory.Item)
+        0x6E400C3C,  # CounterBlock_2 (Inventory.Item)
+        0x6E4001DE,  # Item_Immune_Beast
+        0x6E400132,  # Item_Immune_Curse
+        0x6E401025,  # Item_Immune_Frost
+        0x6E400612,  # Item_Immune_Stealth
+    )
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(id_inv, lhash) if x not in (NONE, 0xA85000FC, 0xA85000FD)]
+        for it in id_add_fix:
+            if it not in cur:
+                cur.append(it)
+        assert 0xA85000FC not in cur and 0xA85000FD not in cur
+        assert 0x6E400C3B in cur and 0x6E400C3C in cur
+        assert mg.set_array(id_inv, lhash, cur)
+
+    # 2. Machadinha de Arremesso (4-25m, 0-xref clones, ZERO touch to 0x52C00022 / 0x186000A7 / 0x08901263)
+    axe_node = NONE
+    if enable_axe:
+        axe_cd = claim_orphan(0x99600079, "idril")
+        mg.clone_record_from(axe_cd, 0x9960005E)
+        assert mg.set_scalar(axe_cd, 0x31B676AF, mg.append_vec2_atom(3.0, 5.0))
+
+        axe_cdp = claim_orphan(0x20E000B0, "idril")
+        mg.clone_record_from(axe_cdp, 0x20E00037)
+        assert mg.set_scalar(axe_cdp, 0x716240D3, axe_cd)
+
+        axe_dist = claim_orphan(0xA6600023, "idril")
+        mg.clone_record_from(axe_dist, 0xA6600050)
+        assert mg.set_scalar(axe_dist, 0xC90B117D, mg.append_vec2_atom(400.0, 2500.0))
+
+        axe_distp = claim_orphan(0x1360005B, "idril")
+        mg.clone_record_from(axe_distp, 0x1360002C)
+        assert mg.set_scalar(axe_distp, 0xC90B117D, axe_dist)
+
+        axe_ap = claim_orphan(0x2C9004D3, "idril")
+        mg.clone_record_from(axe_ap, 0x2C9025A7)
+        assert mg.set_scalar(axe_ap, 0xFBCFE68D, 1600)
+
+        axe_ad = claim_orphan(0x932004B2, "idril")
+        mg.clone_record_from(axe_ad, 0x9320232A)
+        assert mg.set_scalar(axe_ad, 0x5921EC7F, ALIGN_PF)       # PlayerFollower (zero friendly fire)
+        assert mg.set_scalar(axe_ad, 0xE68A68EC, 0x50D00009)     # TotallyAccurate
+        assert mg.set_scalar(axe_ad, 0x363AEA4F, 0x6AC00095)     # DmgForm_AI_Range (BaseDmg_R=5500)
+        assert mg.set_scalar(axe_ad, 0xB1B44A0F, 0x6E400E50)     # Gondorian_1HR_ThrowingAxe
+        assert mg.set_scalar(axe_ad, 0xA8BFB05C, 0x87900004)     # Melee slot
+        assert mg.set_scalar(axe_ad, 0x34D48955, 1)
+        assert mg.set_scalar(axe_ad, 0x61652833, 1)
+        assert mg.set_array(axe_ad, 0x2083AC7A, [axe_cd])
+        assert mg.set_scalar(axe_ad, 0xB9F51A3E, NONE)           # Clear DodgeThis warning
+
+        axe_atk = claim_orphan(0x58F00F58, "idril")
+        mg.clone_record_from(axe_atk, 0x58F0148C)
+        assert mg.set_array(axe_atk, 0x8A2BA672, [axe_ad])
+        assert mg.set_array(axe_atk, 0xF6BB663F, [axe_ap])
+        assert mg.set_array(axe_atk, 0xBABC0C3C, [0x2F200000, 0x73400000, axe_distp, axe_cdp])
+
+        axe_wt = claim_orphan(0x6D2001D9, "idril")
+        mg.clone_record_from(axe_wt, 0x6D200CFE)
+        assert mg.set_scalar(axe_wt, 0x0A9F2D31, f32_word(4.0))
+
+        axe_ppred = claim_orphan(0x98900212, "idril")
+        mg.clone_record_from(axe_ppred, 0x98900116)
+        assert mg.set_array(axe_ppred, 0x5CD1372C, [axe_wt])
+        assert mg.set_scalar(axe_ppred, 0x2618CED8, 1)
+
+        axe_pool = claim_orphan(0x52C0001B, "idril")
+        mg.clone_record_from(axe_pool, 0x52C00022)
+        assert mg.set_array(axe_pool, 0xF6BB663F, [axe_ppred])
+        assert mg.set_array(axe_pool, 0xE9B632DB, [axe_atk])
+
+        axe_node = claim_orphan(0x14200311, "idril")
+        mg.clone_record_from(axe_node, 0x14200029)
+        assert mg.set_array(axe_node, 0xE6A2E99F, [axe_pool])
+        assert mg.set_scalar(axe_node, 0x9E810EAA, 5)
+
+    # 3. Bomba de Fumaça Sup_Smoke (0-xref clones, Alignment = PlayerFollower everywhere, zero friendly fire!)
+    smk_node = NONE
+    smk_aoe = NONE
+    if enable_smoke:
+        smk_cd = claim_orphan(0x9960007F, "idril")
+        mg.clone_record_from(smk_cd, 0x9960005E)
+        assert mg.set_scalar(smk_cd, 0x31B676AF, mg.append_vec2_atom(12.0, 18.0))
+
+        smk_cdp = claim_orphan(0x20E000B5, "idril")
+        mg.clone_record_from(smk_cdp, 0x20E00037)
+        assert mg.set_scalar(smk_cdp, 0x716240D3, smk_cd)
+
+        smk_dist = claim_orphan(0xA6600024, "idril")
+        mg.clone_record_from(smk_dist, 0xA6600050)
+        assert mg.set_scalar(smk_dist, 0xC90B117D, mg.append_vec2_atom(0.0, 600.0))
+
+        smk_distp = claim_orphan(0x13600062, "idril")
+        mg.clone_record_from(smk_distp, 0x1360002C)
+        assert mg.set_scalar(smk_distp, 0xC90B117D, smk_dist)
+
+        smk_ap = claim_orphan(0x2C9007B5, "idril")
+        mg.clone_record_from(smk_ap, 0x2C9025A7)
+        assert mg.set_scalar(smk_ap, 0xFBCFE68D, 1800)
+
+        # Tick 1 (ApplyState) - PlayerFollower + exclude Player_Character/Easterling/Gondorian
+        smk_t1_ad = claim_orphan(0x93200716, "idril")
+        mg.clone_record_from(smk_t1_ad, 0x932002F3)
+        assert mg.set_scalar(smk_t1_ad, 0x5921EC7F, ALIGN_PF)
+
+        smk_t1_atk = claim_orphan(0x58F00D9E, "idril")
+        mg.clone_record_from(smk_t1_atk, 0x58F00AD1)
+        assert mg.set_array(smk_t1_atk, 0x8A2BA672, [smk_t1_ad])
+
+        smk_t1_tick = claim_orphan(0x707002CE, "idril")
+        mg.clone_record_from(smk_t1_tick, 0x70700111)
+        assert mg.set_scalar(smk_t1_tick, 0x4B301C78, smk_t1_atk)
+        assert mg.set_array(smk_t1_tick, 0xF15EA6B9, [0x57100197, 0x57100050, 0x571000D7])
+
+        # Tick 2 (Initial + VFX est_smokescreen01.fxp + Knockback) - PlayerFollower + exclude allies
+        smk_t2_ad = claim_orphan(0x932007B4, "idril")
+        mg.clone_record_from(smk_t2_ad, 0x93200576)
+        assert mg.set_scalar(smk_t2_ad, 0x5921EC7F, ALIGN_PF)
+
+        smk_t2_atk = claim_orphan(0x58F00DD3, "idril")
+        mg.clone_record_from(smk_t2_atk, 0x58F03854)
+        assert mg.set_array(smk_t2_atk, 0x8A2BA672, [smk_t2_ad])
+
+        smk_t2_tick = claim_orphan(0x707002BB, "idril")
+        mg.clone_record_from(smk_t2_tick, 0x70700293)
+        assert mg.set_scalar(smk_t2_tick, 0x4B301C78, smk_t2_atk)
+        assert mg.set_array(smk_t2_tick, 0xF15EA6B9, [0x57100197, 0x57100050, 0x571000D7])
+
+        # Cloned AOE (Alignment = PlayerFollower, 1x Initial + 10x ApplyState, zero 0x7070024A marker on Talion)
+        smk_aoe = claim_orphan(0x13300030, "idril")
+        mg.clone_record_from(smk_aoe, 0x13300204)
+        assert mg.set_scalar(smk_aoe, 0x667502E3, ALIGN_PF)
+        assert mg.set_array(smk_aoe, 0x9DB2AEF5, [smk_t2_tick] + [smk_t1_tick] * 10)
+
+        smk_ad = claim_orphan(0x93200BBB, "idril")
+        mg.clone_record_from(smk_ad, 0x93202BA9)
+        assert mg.set_scalar(smk_ad, 0x000D18EF, smk_aoe)
+        assert mg.set_scalar(smk_ad, 0x5921EC7F, ALIGN_PF)
+        assert mg.set_array(smk_ad, 0x2083AC7A, [smk_cd])
+        assert mg.set_scalar(smk_ad, 0x34D48955, 1)
+        assert mg.set_scalar(smk_ad, 0x61652833, 1)
+
+        smk_atk = claim_orphan(0x58F00EA8, "idril")
+        mg.clone_record_from(smk_atk, 0x58F02847)
+        assert mg.set_array(smk_atk, 0x019C59D3, [])  # strip DLC4 ultimate charge side-effects
+        assert mg.set_array(smk_atk, 0x8A2BA672, [smk_ad])
+        assert mg.set_array(smk_atk, 0xF6BB663F, [smk_ap])
+        assert mg.set_array(smk_atk, 0xBABC0C3C, [0x2F200000, 0x73400000, smk_distp, smk_cdp])
+        # Keeps AnimDef 0x08901AE2 (BipInf_SmokeBombEscape_v2, visually approved in Blender 5.3) RO!
+
+        smk_wt = claim_orphan(0x6D200362, "idril")
+        mg.clone_record_from(smk_wt, 0x6D200CFE)
+        assert mg.set_scalar(smk_wt, 0x0A9F2D31, f32_word(3.0))
+
+        smk_ppred = claim_orphan(0x98900275, "idril")
+        mg.clone_record_from(smk_ppred, 0x98900116)
+        assert mg.set_array(smk_ppred, 0x5CD1372C, [smk_wt])
+        assert mg.set_scalar(smk_ppred, 0x2618CED8, 1)
+
+        smk_pool = claim_orphan(0x52C000C6, "idril")
+        mg.clone_record_from(smk_pool, 0x52C00022)
+        assert mg.set_array(smk_pool, 0xF6BB663F, [smk_ppred])
+        assert mg.set_array(smk_pool, 0xE9B632DB, [smk_atk])
+
+        smk_node = claim_orphan(0x14200278, "idril")
+        mg.clone_record_from(smk_node, 0x14200029)
+        assert mg.set_array(smk_node, 0xE6A2E99F, [smk_pool])
+        assert mg.set_scalar(smk_node, 0x9E810EAA, 5)
+
+    # 4. Execuções altas: clone 6 AI_Idril_NFT_Melee_* AP 500 -> 50 inside exclusive 0x52C000C5 + add 0x142000F8 (RO)
+    id_melee_ap50 = claim_orphan(0x2C9008B8, "idril")
+    mg.clone_record_from(id_melee_ap50, 0x2C9025A7)
+    assert mg.set_scalar(id_melee_ap50, 0xFBCFE68D, 50)
+
+    nft_pairs = (
+        (0x58F0260D, 0x58F00EE8),
+        (0x58F0260E, 0x58F00EF3),
+        (0x58F031DF, 0x58F00EF8),
+        (0x58F03E50, 0x58F00EFF),
+        (0x58F0418A, 0x58F00F31),
+        (0x58F0407C, 0x58F00F3C),
+    )
+    nft_repl = {}
+    for src_a, dst_a in nft_pairs:
+        claim_orphan(dst_a, "idril")
+        mg.clone_record_from(dst_a, src_a)
+        assert mg.set_array(dst_a, 0xF6BB663F, [id_melee_ap50])
+        nft_repl[src_a] = dst_a
+    cur_melee = [x for x in mg.get_array(id_melee_pool, 0xE9B632DB) if x != NONE]
+    assert mg.set_array(id_melee_pool, 0xE9B632DB, [nft_repl.get(x, x) for x in cur_melee])
+
+    # Combat.Tree active node priority: [(optional ThrowingAxe), (optional Sup_Smoke), 0x142000F8 (IK_GYT RO), 0x14200252 (IK), 0x14200250 (Melee), rest]
+    cur_nodes = [x for x in mg.get_array(id_tree, 0xC016C081) if x != NONE]
+    head_nodes = ([axe_node] if enable_axe else []) + ([smk_node] if enable_smoke else []) + [0x142000F8, 0x14200252, 0x14200250]
+    skip_nodes = set(head_nodes) | {0x14200029, 0x14200278}
+    rest_nodes = [n for n in cur_nodes if n not in skip_nodes]
+    assert mg.set_array(id_tree, 0xC016C081, head_nodes + rest_nodes)
+
+    # 5. Áudio PT-BR 100% RIFF no Showdown (0x8EB0000D = _02, _03, _06) + remove stub 16B em combate (0x8EB00D32 = 10 átomos)
+    assert len(idril_savior_020306) == 3 and len(set(idril_savior_020306)) == 3
+    savior_names = [read_pool_str(a) for a in idril_savior_020306]
+    assert all(n.endswith(("_02", "_03", "_06")) for n in savior_names), f"Bad savior atoms: {savior_names}"
+    assert mg.set_array(0x8EB0000D, 0x320EF441, idril_savior_020306)
+
+    cbt_cur = [x for x in mg.get_array(0x8EB00D32, 0x320EF441) if x != NONE and x != 0]
+    cbt_clean = [a for a in cbt_cur if not read_pool_str(a).endswith("dx_GoS03_060_010_Idril")]
+    assert len(cbt_clean) == 10, f"Expected 10 clean combat atoms on 0x8EB00D32, got {len(cbt_clean)}"
+    assert mg.set_array(0x8EB00D32, 0x320EF441, cbt_clean)
+
+    return {
+        "v105_axe_node": f"0x{axe_node:08X}",
+        "v105_smk_node": f"0x{smk_node:08X}",
+        "v105_smk_aoe": f"0x{smk_aoe:08X}",
+        "v105_melee_ap50": f"0x{id_melee_ap50:08X}",
+        "v105_shwdn_atoms": len(idril_savior_020306),
+        "v105_cbt_atoms": len(cbt_clean),
+    }
+
+
+def patch_v106_idril_firebomb_no_taunt(mg: MutableGadb, enable_axe: bool = True) -> dict[str, object]:
+    """v106: Idril (#10) final polish — Fire Bomb (base-campaign ally-safe, zero A-pose!) + remove sword-point/taunt poses.
+
+    - Sup_Smoke (0x14200278) is NOT generated / removed (prevented DLC4 smoke A-pose on base-campaign Orcs/Captains).
+    - Base-campaign Fire Bomb (0-xref clones reusing Baranor's RO item 0x6E400011 + RWD 0x18600069 + AOE 0x1330002B PlayerFollower):
+      4-25m, CD 12-18s, AP=1550, node type 5, ZERO friendly fire.
+    - Sword-point/taunt/cheer poses removed inside 0-xref clones of AI_Bip_CombatCircle (9 entries) and AI_Bip_CantPath (1 entry),
+      plus AI_Bip_Taunt / AI_Bip_TauntAtk / AI_BoG_MissionSpecific removed from 0x21F00026.0xC016C081 (zero A-pose!).
+    - Preserves v97 node state-machine safety: 0x14200252=5, 0x14200250=5, 0x142000F8=5, 0x142004E7=6 (all RO except Idril tree).
+    - ZERO touch to 9/9 sealed bosses, 0x006 (187/187), ci=137 (16977), 2 free dc=54 slots (0x08901FFD, 0x08903E12).
+    """
+    NONE = 0xFFFFFFFF
+    ALIGN_PF = 0x64A0000B
+    id_tree = 0x21F00026
+    id_inv = 0x48D0000E
+
+    # 1. Fire Bomb (0-xref clones of Baranor's proven base-campaign Fire Bomb, ZERO edits to Baranor records!)
+    fb_cd = claim_orphan(0x99600081, "idril")
+    mg.clone_record_from(fb_cd, 0x9960005E)
+    assert mg.set_scalar(fb_cd, 0x31B676AF, mg.append_vec2_atom(12.0, 18.0))
+
+    fb_cdp = claim_orphan(0x20E000BC, "idril")
+    mg.clone_record_from(fb_cdp, 0x20E00037)
+    assert mg.set_scalar(fb_cdp, 0x716240D3, fb_cd)
+
+    fb_dist = claim_orphan(0xA6600028, "idril")
+    mg.clone_record_from(fb_dist, 0xA6600050)
+    assert mg.set_scalar(fb_dist, 0xC90B117D, mg.append_vec2_atom(400.0, 2500.0))
+
+    fb_distp = claim_orphan(0x13600063, "idril")
+    mg.clone_record_from(fb_distp, 0x1360002C)
+    assert mg.set_scalar(fb_distp, 0xC90B117D, fb_dist)
+
+    fb_ap = claim_orphan(0x2C9008D6, "idril")
+    mg.clone_record_from(fb_ap, 0x2C9025A7)
+    assert mg.set_scalar(fb_ap, 0xFBCFE68D, 1550)
+
+    fb_ad = claim_orphan(0x932007EF, "idril")
+    mg.clone_record_from(fb_ad, 0x93200571)
+    assert mg.set_scalar(fb_ad, 0x5921EC7F, ALIGN_PF)        # PlayerFollower (zero friendly fire)
+    assert mg.set_scalar(fb_ad, 0xE68A68EC, 0x50D00009)      # TotallyAccurate
+    assert mg.set_scalar(fb_ad, 0x363AEA4F, 0x6AC000F4)      # DmgForm_AI_GrenadeFireImpact
+    assert mg.set_scalar(fb_ad, 0xB1B44A0F, 0x6E400011)      # RO Baranor base-campaign Fire Bomb item
+    assert mg.set_array(fb_ad, 0x2083AC7A, [fb_cd])          # 12-18s CD
+    assert mg.set_scalar(fb_ad, 0xA8BFB05C, 0x87900004)      # Melee slot
+    assert mg.set_scalar(fb_ad, 0x34D48955, 1)
+    assert mg.set_scalar(fb_ad, 0x61652833, 1)
+
+    fb_atk = claim_orphan(0x58F00F69, "idril")
+    mg.clone_record_from(fb_atk, 0x58F00A24)
+    assert mg.set_array(fb_atk, 0x8A2BA672, [fb_ad])
+    assert mg.set_array(fb_atk, 0xF6BB663F, [fb_ap])
+    assert mg.set_array(fb_atk, 0xBABC0C3C, [0x2F200000, 0x73400000, fb_distp, fb_cdp])
+    # Keeps AnimDef 0x08902546 (BipInf_TripleThrow_F) RO!
+
+    fb_wt = claim_orphan(0x6D200357, "idril")
+    mg.clone_record_from(fb_wt, 0x6D200CFE)
+    assert mg.set_scalar(fb_wt, 0x0A9F2D31, f32_word(3.0))
+
+    fb_ppred = claim_orphan(0x98900160, "idril")
+    mg.clone_record_from(fb_ppred, 0x98900116)
+    assert mg.set_array(fb_ppred, 0x5CD1372C, [fb_wt])
+    assert mg.set_scalar(fb_ppred, 0x2618CED8, 1)
+
+    fb_pool = claim_orphan(0x52C000C8, "idril")
+    mg.clone_record_from(fb_pool, 0x52C00022)
+    assert mg.set_array(fb_pool, 0xF6BB663F, [fb_ppred])
+    assert mg.set_array(fb_pool, 0xE9B632DB, [fb_atk])
+
+    fb_node = claim_orphan(0x14200318, "idril")
+    mg.clone_record_from(fb_node, 0x14200029)
+    assert mg.set_array(fb_node, 0xE6A2E99F, [fb_pool])
+    assert mg.set_scalar(fb_node, 0x9E810EAA, 5)             # Active attack node type
+
+    # Ensure Fire Bomb item 0x6E400011 is in BOTH InventorySetup lists of Idril
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(id_inv, lhash) if x != NONE]
+        if 0x6E400011 not in cur:
+            cur.append(0x6E400011)
+            assert mg.set_array(id_inv, lhash, cur)
+
+    # 2. Remove sword-pointing/taunt/cheer poses inside 0-xref clones (keep 0x14200195, 0x142002C9, 0x1420018C RO!)
+    cc_drop = {
+        0x58F01CEE,  # Bip_Determination (BipInf_Determination)
+        0x58F040E6,  # Bip_Determination_Easterling (BipInf_Determination)
+        0x58F02048,  # Bip_Determination_Epic (BipInf_Determination)
+        0x58F03D70,  # AI_Bip_CC_Taunt (OrcInf_Cmbt_Taunt)
+        0x58F032AE,  # AI_Bip_CC_Taunt_OutterRing (OrcInf_Taunt_Clever_1_Cautious)
+        0x58F03844,  # AI_Bip_CC_Cheer_Back (Orc_Amb_Cheer_Strafe_B)
+        0x58F013BA,  # AI_Bip_CC_Cheer_Forward (Orc_Amb_Cheer_Strafe_F)
+        0x58F02B34,  # AI_Bip_CC_Cheer_Left (Orc_Amb_Cheer_Strafe_L)
+        0x58F00E27,  # AI_Bip_CC_Cheer_Right (Orc_Amb_Cheer_Strafe_R)
+    }
+    cc_orig_atks = [x for x in mg.get_array(0x52C00193, 0xE9B632DB) if x != NONE]
+    cc_clean_atks = [x for x in cc_orig_atks if x not in cc_drop]
+    assert len(cc_orig_atks) - len(cc_clean_atks) == 9, f"Unexpected CC drop count: {len(cc_orig_atks)}->{len(cc_clean_atks)}"
+
+    cc_pool = claim_orphan(0x52C000DE, "idril")
+    mg.clone_record_from(cc_pool, 0x52C00193)
+    assert mg.set_array(cc_pool, 0xE9B632DB, cc_clean_atks)
+
+    cc_node = claim_orphan(0x14200325, "idril")
+    mg.clone_record_from(cc_node, 0x14200195)
+    assert mg.set_array(cc_node, 0xE6A2E99F, [cc_pool])
+    assert mg.set_scalar(cc_node, 0x9E810EAA, 5)
+
+    cur_cc = [x for x in mg.get_array(id_tree, 0x23F4E9CD) if x != NONE]
+    new_cc = [cc_node if x == 0x14200195 else x for x in cur_cc]
+    assert cc_node in new_cc and 0x14200195 not in new_cc and 0x142002C9 in new_cc
+    assert mg.set_array(id_tree, 0x23F4E9CD, new_cc)
+
+    # Clone AI_Bip_CantPath (0x1420018C / 0x52C0018B) stripping AI_Bip_CantPath_Taunt (0x58F03023 OrcInf_Cmbt_Taunt)
+    cp_orig_atks = [x for x in mg.get_array(0x52C0018B, 0xE9B632DB) if x != NONE]
+    cp_clean_atks = [x for x in cp_orig_atks if x != 0x58F03023]
+    assert len(cp_orig_atks) - len(cp_clean_atks) == 1
+
+    cp_pool = claim_orphan(0x52C000E8, "idril")
+    mg.clone_record_from(cp_pool, 0x52C0018B)
+    assert mg.set_array(cp_pool, 0xE9B632DB, cp_clean_atks)
+
+    cp_node = claim_orphan(0x1420037E, "idril")
+    mg.clone_record_from(cp_node, 0x1420018C)
+    assert mg.set_array(cp_node, 0xE6A2E99F, [cp_pool])
+    assert mg.set_scalar(cp_node, 0x9E810EAA, 5)
+
+    # Final 0x21F00026.0xC016C081 order: [(optional Axe), FireBomb, IK_GYT(RO), IK(type=5), Melee(AP=50,type=5), ...rest without taunts/smoke/BoG]
+    cur_nodes = [x for x in mg.get_array(id_tree, 0xC016C081) if x != NONE]
+    drop_nodes = {0x14200278, 0x1420052E, 0x1420040E, 0x14200347, 0x14200029}
+    if not enable_axe:
+        drop_nodes.add(0x14200311)
+    head_nodes = ([0x14200311] if enable_axe else []) + [fb_node, 0x142000F8, 0x14200252, 0x14200250]
+    rest_nodes = [cp_node if n == 0x1420018C else n for n in cur_nodes if n not in drop_nodes and n not in head_nodes]
+    assert mg.set_array(id_tree, 0xC016C081, head_nodes + rest_nodes)
+
+    # Verify v97 node state-machine safety (NO type=6 on IK, NO type=4 on Recoil_Counters!)
+    assert mg.get_scalar(0x14200252, 0x9E810EAA) == 5
+    assert mg.get_scalar(0x14200250, 0x9E810EAA) == 5
+    assert mg.get_scalar(0x142000F8, 0x9E810EAA) == 5
+    assert mg.get_scalar(0x142004E7, 0x9E810EAA) == 6
+
+    return {
+        "v106_fb_node": f"0x{fb_node:08X}",
+        "v106_fb_atk": f"0x{fb_atk:08X}",
+        "v106_fb_cd": "12-18s",
+        "v106_cc_node": f"0x{cc_node:08X}(dropped=9)",
+        "v106_cp_node": f"0x{cp_node:08X}(dropped=1)",
+        "v106_taunt_nodes_dropped": "0x1420052E,0x1420040E,0x14200347,0x14200278",
+        "v106_node_type_safety": "IK=5,Melee=5,GYT=5,Recoil=6(v97)",
+    }
+
+
+def patch_v108_idril_no_axe_and_gvm_voices(mg: MutableGadb) -> dict[str, object]:
+    """v108: Idril (#10) final polish — remove ThrowingAxe completely + keep Fire Bomb, Sword, Execs, Super Armor & 10/10 GVM=1 VO.
+
+    1. Remove ThrowingAxe (0x6E400E50 / 0x6E400022) from both lists of InventorySetup [0x48D0000E].
+       (Axe tree/attack/RWD/Item clones 0x14200311/0x58F00F58/0x932004B2/0x186000B5/0x6E400022 are NOT generated!)
+       Keeps originals 0x186000A7 and 0x6E400E50 100% RO, plus Idril_Hair, sword, Fire Bomb (0x6E400011), CounterBlock_1/2, immunities.
+    2. 10/10 Combat Voices guaranteed in global_vox_metadata.bnk (GVM=1):
+       - Replaces the 4 GVM=0 atoms (In01_125_010, Go05_040a_010, NPCBleed_04, NPCBleed_06) with 4 verified GVM=1 lines
+         (dx_In01_127_020_Idril, dx_Go01_010a_160_Idril, dx_Go05_040a_030_Idril, dx_GoS01_020c_020_Idril).
+       - Keeps the 6 existing GVM=1 combat atoms and Showdown 0x8EB0000D (_02/_03/_06) intact.
+    - ZERO touch to 9/9 sealed bosses, 0x006 (187/187), ci=137 (16977), 2 free dc=54 slots (0x08901FFD, 0x08903E12).
+    """
+    NONE = 0xFFFFFFFF
+    id_inv = 0x48D0000E
+    id_tree = 0x21F00026
+
+    def read_pool_str(atom_off: int) -> str:
+        if atom_off < mg.fg.pool_size:
+            abs_off = mg.fg.pool_start + atom_off
+            end = mg.fg.raw.find(b"\x00", abs_off, mg.fg.pool_end)
+            return bytes(mg.fg.raw[abs_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+        ep_off = atom_off - mg.fg.pool_size
+        end = mg.fg.extra_pool.find(b"\x00", ep_off)
+        return bytes(mg.fg.extra_pool[ep_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+
+    def atom_by_suffix(dref: int, suffix: str) -> int:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x not in (NONE, 0)]
+        hits = [a for a in arr if read_pool_str(a).endswith(suffix)]
+        assert len(hits) == 1, f"Expected 1 atom ending {suffix!r} in 0x{dref:08X}, got {[read_pool_str(h) for h in hits]}"
+        return hits[0]
+
+    # 1. Remove ThrowingAxe items from both InventorySetup lists (keep Hair, FireBomb, CounterBlock, Immunities)
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(id_inv, lhash) if x != NONE]
+        new_cur = [x for x in cur if x not in (0x6E400E50, 0x6E400022)]
+        assert 0x6E400E50 not in new_cur and 0x6E400022 not in new_cur
+        assert 0x6E40080D in new_cur and 0x6E400011 in new_cur and 0x6E400C3B in new_cur and 0x6E400C3C in new_cur
+        assert mg.set_array(id_inv, lhash, new_cur)
+
+    tree_nodes = [x for x in mg.get_array(id_tree, 0xC016C081) if x != NONE]
+    assert 0x14200311 not in tree_nodes and 0x14200318 in tree_nodes
+
+    # 2. 10/10 GVM=1 PT-BR combat voices on 0x8EB00D32 (no Guardiao, zero GVM=0!)
+    drop_gvm0 = {
+        "dx_In01_125_010_Idril",
+        "dx_Go05_040a_010_Idril",
+        "dx_g_cbt_NPCBleed_Idril_04",
+        "dx_g_cbt_NPCBleed_Idril_06",
+    }
+    cur_cbt = [x for x in mg.get_array(0x8EB00D32, 0x320EF441) if x not in (NONE, 0)]
+    kept_6 = [a for a in cur_cbt if read_pool_str(a) not in drop_gvm0]
+    assert len(kept_6) == 6, f"Expected 6 GVM=1 kept atoms, got {[read_pool_str(a) for a in kept_6]}"
+
+    add_4 = [
+        atom_by_suffix(0x8EB00532, "dx_In01_127_020_Idril"),
+        atom_by_suffix(0x8EB03109, "dx_Go01_010a_160_Idril"),
+        atom_by_suffix(0x8EB019FA, "dx_Go05_040a_030_Idril"),
+        atom_by_suffix(0x8EB027E9, "dx_GoS01_020c_020_Idril"),
+    ]
+    new_cbt = kept_6 + add_4
+    assert len(new_cbt) == 10 and len(set(new_cbt)) == 10
+    assert mg.set_array(0x8EB00D32, 0x320EF441, new_cbt)
+
+    return {
+        "v108_axe_removed": True,
+        "v108_fb_node": "0x14200318",
+        "v108_cbt_gvm1_atoms": len(new_cbt),
+    }
+
+
+def patch_v109_castamir_stage1(mg: MutableGadb) -> dict[str, object]:
+    """v109: Captain #11 — General Castamir (Gondorian_Castamir [0x85100016], 95-bone castamir.embb, ZERO DLC).
+
+    - Tank Commander of Gondor: 135,000 HP, 8,000 melee / 5,500 ranged (cloned 0-xref stats; Idril's stats RO!).
+    - CaptainSword [0x6E4011DB] + heavy executions (0x142000F8 RO + cloned AI_Gondorian_Instakill 0x142003EC)
+      + cloned AI_Gondorian_MeleeAttacks (0x142003EA) + full Super Armor (States=[], no 0x3D8/0x445/0x05D, 0x6E400C3B/C)
+      + anti-taunt clones (0x142003F2 / 0x142003FA). NO ThrowingAxe, NO Sup_Smoke, NO ShieldBash/0x6E400D07.
+    - Showdown reuses Baranor's 3 validated dc=54 ADs RO (0x08902875, 0x08902981, 0x089037C5; 2 free dc=54 intact!)
+      with clean silent trigger 0x8EB00155 (no 18s hang) and 'Gondorian_Castamir' added to 0x27800051 (11 -> 12).
+    - Option B PT-BR combat voices (ZERO touch to 0x006 187/187!): 0xA6E00018(dc=1) -> 0xA0D020BD(vc=4) -> 0x84900696 -> 0x8EB00E1C
+      with 7 verified GVM=1 lines (no Talion/Guardiao/Idril!).
+    - ZERO touch to 10/10 sealed bosses, ci=137 (16977), 0x27800001, 0x278004C7, 0x08900001, 0x76F00000.
+    """
+    NONE = 0xFFFFFFFF
+    f1100 = f32_word(1100.0)
+    f45 = f32_word(45.0)
+    b_00 = f32_word(0.0)
+    empty_atom = 76
+    STR_CASTAMIR = mg.append_string_atom("Gondorian_Castamir")
+
+    def read_pool_str(atom_off: int) -> str:
+        if atom_off < mg.fg.pool_size:
+            abs_off = mg.fg.pool_start + atom_off
+            end = mg.fg.raw.find(b"\x00", abs_off, mg.fg.pool_end)
+            return bytes(mg.fg.raw[abs_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+        ep_off = atom_off - mg.fg.pool_size
+        end = mg.fg.extra_pool.find(b"\x00", ep_off)
+        return bytes(mg.fg.extra_pool[ep_off:end]).decode("utf-8", errors="replace") if end >= 0 else ""
+
+    def single_atom(dref: int) -> int:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x not in (NONE, 0)]
+        assert len(arr) == 1, f"Expected 1 atom on 0x{dref:08X}, got {len(arr)}"
+        return arr[0]
+
+    def atom_by_suffix(dref: int, suffix: str) -> int:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x not in (NONE, 0)]
+        hits = [a for a in arr if read_pool_str(a).endswith(suffix)]
+        assert len(hits) == 1, f"Expected 1 atom ending {suffix!r} in 0x{dref:08X}, got {[read_pool_str(h) for h in hits]}"
+        return hits[0]
+
+    # 1. Preload Castamir [0x11700040] in World_Common_Load [0x84200065] (14 -> 15 bundles)
+    cas_model = 0x85100016
+    cas_bundle = 0x11700040
+    cas_tree = claim_orphan(0x21F00106, "castamir")  # exclusive vanilla (xr=2: 0x63d00065 + 0x85100016)
+    cas_inv = claim_orphan(0x48D00058, "castamir")   # exclusive vanilla (xr=1)
+    wcl_list = [x for x in mg.get_array(0x84200065, 0x7AB8B862) if x != NONE]
+    assert len(wcl_list) == 14, f"Expected 14 bundles in World_Common_Load, got {len(wcl_list)}"
+    if cas_bundle not in wcl_list:
+        wcl_list.append(cas_bundle)
+    assert mg.set_array(0x84200065, 0x7AB8B862, wcl_list)
+    assert len(wcl_list) == 15
+
+    # 2. Expand !Source_IsShowdownNazgul [0x27800051] 11 -> 12 ('Gondorian_Castamir')
+    cur_gc51 = [x for x in mg.get_array(0x27800051, 0x94E7CD80) if x != NONE]
+    assert len(cur_gc51) == 11, f"Expected 11 models in 0x27800051, got {len(cur_gc51)}"
+    if STR_CASTAMIR not in cur_gc51:
+        cur_gc51.append(STR_CASTAMIR)
+    assert mg.set_array(0x27800051, 0x94E7CD80, cur_gc51)
+    assert len(cur_gc51) == 12
+
+    # 3. Stats clones (0-xref! Idril's 0x32600025/0x326001C9/0x326001CA untouched!)
+    cas_hp = claim_orphan(0x3260000A, "castamir")
+    mg.clone_record_from(cas_hp, 0x32600025)
+    assert mg.set_scalar(cas_hp, 0xBDD44FBB, f32_word(135000.0))
+
+    cas_dmg_m = claim_orphan(0x3260000D, "castamir")
+    mg.clone_record_from(cas_dmg_m, 0x326001C9)
+    assert mg.set_scalar(cas_dmg_m, 0xBDD44FBB, f32_word(8000.0))
+
+    cas_dmg_r = claim_orphan(0x3260000E, "castamir")
+    mg.clone_record_from(cas_dmg_r, 0x326001CA)
+    assert mg.set_scalar(cas_dmg_r, 0xBDD44FBB, f32_word(5500.0))
+
+    cur_stats = [x for x in mg.get_array(cas_inv, 0x88679579) if x != NONE]
+    stat_repl = {0x32600025: cas_hp, 0x326001C9: cas_dmg_m, 0x326001CA: cas_dmg_r}
+    new_stats = [stat_repl.get(x, x) for x in cur_stats]
+    assert cas_hp in new_stats and cas_dmg_m in new_stats and cas_dmg_r in new_stats
+    assert mg.set_array(cas_inv, 0x88679579, new_stats)
+
+    # 4. InventorySetup [0x48D00058] (both lists): keep CaptainSword + Stealth, drop ThrowingAxe & InfiniteBleedOut,
+    #    add PlayerFollower + CounterBlock_1/2 REAL items (0x6E400C3B/C) + Super Armor + immunities (NO SkipOnFire!)
+    cas_add_items = (
+        0x6E4009AF,  # FactionPlayerFollower
+        0x6E40078F,  # Item_Resistant_Combat
+        0x6E400AB9,  # Unbreakable
+        0x6E4000E3,  # Item_Immune_Fire
+        0x6E400397,  # Item_Immune_Poison
+        0x6E40091E,  # Item_Immune_Ranged
+        0x6E400B71,  # Item_Immune_GrabKnockdown
+        0x6E400B77,  # Item_Quirk_Fearless
+        0x6E400C3B,  # CounterBlock_1 (REAL Inventory.Item!)
+        0x6E400C3C,  # CounterBlock_2 (REAL Inventory.Item!)
+    )
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(cas_inv, lhash) if x not in (NONE, 0x6E400E50, 0x6E401417)]
+        for it in cas_add_items:
+            if it not in cur:
+                cur.append(it)
+        assert 0x6E4011DB in cur, "Gondorian_1HS_CaptainSword missing!"
+        assert 0x6E400E50 not in cur and 0x6E401417 not in cur
+        assert 0x6E4001C8 not in cur and 0xA85000FC not in cur and 0xA85000FD not in cur
+        assert mg.set_array(cas_inv, lhash, cur)
+
+    # 5. Combat.Tree:AI_Gondorian_Castamir [0x21F00106] — Full Super Armor + Heavy Executions + Sword + Anti-Taunt
+    assert mg.set_scalar(cas_tree, 0x745C1217, 1)           # CanBecomeFactionMember = True
+    assert mg.set_scalar(cas_tree, 0xACDEB7B3, 0x6480000E)  # AI.Template:Gondorian_Castamir
+    assert mg.set_scalar(cas_tree, 0xB515B665, 0x2F500000)  # Combat.XPSetup:Orc
+    assert mg.set_scalar(cas_tree, 0xC65536F9, 0x35200114)  # Assault_Capture_Off_Rate
+    assert mg.set_scalar(cas_tree, 0xCA514967, 0x35200234)  # Assault_Capture_Def_Rate
+    assert mg.set_scalar(cas_tree, 0x540E3618, NONE)        # States = [] (real Super Armor!)
+    assert mg.set_array(cas_tree, 0x339A9805, [])           # WeaponSwitching = []
+    assert mg.set_scalar(cas_tree, 0x3B143CD9, 1)           # Fight Pit = True
+    assert mg.set_scalar(cas_tree, 0x2F4CD573, 0xA730000D)  # Combat.Threat:AI_Base (RO)
+
+    # Full Super Armor recoil list: DROP 0x142003D8, 0x14200445, 0x1420005D (+ BleedOut, OnFire, TrackerTrap)
+    assert mg.set_array(cas_tree, 0x8BE6057F, [
+        0x142004E7,  # AI_Gondorian_Recoil_Counters (RO, type=6)
+        0x1420055B,  # AI_Bip_Grabbed_Recoils (RO)
+        0x14200384,  # AI_Bip_Recoil_TrollGrabbed (RO)
+    ])
+
+    # Clone AI_Gondorian_MeleeAttacks (0x142000C7 / 0x52C000B6) -> 0x142003EA / 0x52C000E9
+    cas_melee_pool = claim_orphan(0x52C000E9, "castamir")
+    mg.clone_record_from(cas_melee_pool, 0x52C000B6)
+    cas_melee_node = claim_orphan(0x142003EA, "castamir")
+    mg.clone_record_from(cas_melee_node, 0x142000C7)
+    assert mg.set_array(cas_melee_node, 0xE6A2E99F, [cas_melee_pool])
+    assert mg.set_scalar(cas_melee_node, 0x9E810EAA, 5)
+
+    # Clone AI_Gondorian_Instakill (0x142001A0 / 0x52C001A2) -> 0x142003EC / 0x52C000EB
+    cas_ik_pool = claim_orphan(0x52C000EB, "castamir")
+    mg.clone_record_from(cas_ik_pool, 0x52C001A2)
+    cas_ik_node = claim_orphan(0x142003EC, "castamir")
+    mg.clone_record_from(cas_ik_node, 0x142001A0)
+    assert mg.set_array(cas_ik_node, 0xE6A2E99F, [cas_ik_pool])
+    assert mg.set_scalar(cas_ik_node, 0x9E810EAA, 5)
+
+    # Anti-taunt CombatCircle clone (0x14200195 / 0x52C00193 -> 0x142003F2 / 0x52C000ED)
+    cc_drop = {
+        0x58F01CEE, 0x58F040E6, 0x58F02048,
+        0x58F03D70, 0x58F032AE,
+        0x58F03844, 0x58F013BA, 0x58F02B34, 0x58F00E27,
+    }
+    cc_orig = [x for x in mg.get_array(0x52C00193, 0xE9B632DB) if x != NONE]
+    cc_clean = [x for x in cc_orig if x not in cc_drop]
+    assert len(cc_orig) - len(cc_clean) == 9
+    cas_cc_pool = claim_orphan(0x52C000ED, "castamir")
+    mg.clone_record_from(cas_cc_pool, 0x52C00193)
+    assert mg.set_array(cas_cc_pool, 0xE9B632DB, cc_clean)
+    cas_cc_node = claim_orphan(0x142003F2, "castamir")
+    mg.clone_record_from(cas_cc_node, 0x14200195)
+    assert mg.set_array(cas_cc_node, 0xE6A2E99F, [cas_cc_pool])
+    assert mg.set_scalar(cas_cc_node, 0x9E810EAA, 5)
+    cur_cc = [x for x in mg.get_array(cas_tree, 0x23F4E9CD) if x != NONE]
+    new_cc = [cas_cc_node if x == 0x14200195 else x for x in cur_cc]
+    assert cas_cc_node in new_cc and 0x14200195 not in new_cc and 0x142002C9 in new_cc
+    assert mg.set_array(cas_tree, 0x23F4E9CD, new_cc)
+
+    # Anti-taunt CantPath clone (0x1420018C / 0x52C0018B -> 0x142003FA / 0x52C000EE)
+    cp_orig = [x for x in mg.get_array(0x52C0018B, 0xE9B632DB) if x != NONE]
+    cp_clean = [x for x in cp_orig if x != 0x58F03023]
+    assert len(cp_orig) - len(cp_clean) == 1
+    cas_cp_pool = claim_orphan(0x52C000EE, "castamir")
+    mg.clone_record_from(cas_cp_pool, 0x52C0018B)
+    assert mg.set_array(cas_cp_pool, 0xE9B632DB, cp_clean)
+    cas_cp_node = claim_orphan(0x142003FA, "castamir")
+    mg.clone_record_from(cas_cp_node, 0x1420018C)
+    assert mg.set_array(cas_cp_node, 0xE6A2E99F, [cas_cp_pool])
+    assert mg.set_scalar(cas_cp_node, 0x9E810EAA, 5)
+
+    # Final Combat.Tree active node list: [Standing IK RO (0x142000F8), Castamir IK, Castamir Melee, ...clean rest w/ CantPath clone]
+    old_nodes = [x for x in mg.get_array(cas_tree, 0xC016C081) if x != NONE]
+    drop_nodes = {
+        0x1420052E, 0x1420040E, 0x14200347, 0x14200029, 0x14200594,
+        0x142000C7, 0x142001A0,
+    }
+    head_nodes = [0x142000F8, cas_ik_node, cas_melee_node]
+    rest_nodes = [cas_cp_node if n == 0x1420018C else n for n in old_nodes if n not in drop_nodes and n not in head_nodes]
+    assert mg.set_array(cas_tree, 0xC016C081, head_nodes + rest_nodes)
+
+    # 6. Character.Models:Gondorian_Castamir [0x85100016]
+    assert mg.set_scalar(cas_model, 0x588838FB, NONE)
+    assert mg.set_scalar(cas_model, 0x2814F9A6, mg.append_string_atom("GP_Castimir"))
+    assert mg.set_scalar(cas_model, 0x23E1C880, 0)
+
+    # 7. Dedicated Faction.Role (0x87A002EC: last clean 0-xref slot!) + Army UI Choice (0x0E500039)
+    #    Reuses 0x3C500035 (Gondorian, role=None) RO + 0x3EB000FD (UI_Orc_pr1_Inf_Idle_Subtle_A) RO
+    #    Placed strictly AFTER Idril (0x0E50001A) & Baranor (0x0E500014) so each keeps its exact pose!
+    cas_role = claim_orphan(0x87A002EC, "castamir")
+    mg.clone_record_from(cas_role, 0x87A00036)  # _Role_EmptyString
+
+    cas_choice = claim_orphan(0x0E500039, "castamir")
+    mg.clone_record_from(cas_choice, 0x0E500014)
+    assert mg.set_scalar(cas_choice, 0xF6BB663F, 0x3C500035)  # Gondorian, role=None (RO!)
+    assert mg.set_scalar(cas_choice, 0x06E938D4, 0x3EB000FD)  # UI_Orc_pr1_Inf_Idle_Subtle_A (RO!)
+    assert mg.set_scalar(cas_choice, 0x5A50498D, NONE)
+
+    for grp_ref in (0x9BD00044, 0x9BD0003D, 0x9BD0003E, 0x9BD00088, 0x9BD00089):
+        cur = [x for x in mg.get_array(grp_ref, 0xA1894FC9) if x != NONE and x != cas_choice]
+        idx_after = 0
+        for anchor in (0x0E50001A, 0x0E500014):
+            if anchor in cur:
+                idx_after = max(idx_after, cur.index(anchor) + 1)
+        cur.insert(idx_after, cas_choice)
+        assert mg.set_array(grp_ref, 0xA1894FC9, cur)
+
+    # 8. Showdown animations (reuses Baranor's 3 validated dc=54 ADs & f5f5 RO -> 2 free dc=54 intact!)
+    cas_shwdn_specs = (
+        (0x58F00F73, 0x08902875),
+        (0x58F00FC7, 0x08902981),
+        (0x58F00FE9, 0x089037C5),
+    )
+    cas_shwdn_atks: list[int] = []
+    for atk_id, ro_ad in cas_shwdn_specs:
+        atk = claim_orphan(atk_id, "castamir")
+        mg.clone_record_from(atk, 0x58F041B0)
+        assert mg.set_array(atk, 0xA7FE524E, [ro_ad])
+        assert mg.set_array(atk, 0xBABC0C3C, [0x9E80004D])  # wk_toa_pred (RO)
+        assert mg.set_array(atk, 0x9E5ECDBE, [0x0C90030D])  # AI_Bip_Presentation
+        assert mg.set_array(atk, 0x02A91C5B, [0x9D400014])  # ActiveShowdownGiven_Distance
+        assert mg.set_array(atk, 0xCB52D163, [0x68300000])  # CanBeHitByProjectiles:No
+        assert mg.set_array(atk, 0x019C59D3, [0x74700000])  # ClearAllDOTBuffs:Clear
+        assert mg.set_array(atk, 0xF5F56F2A, [0x0BA00195])  # Baranor f5f5 (RO)
+        cas_shwdn_atks.append(atk)
+
+    cas_pres_pool = claim_orphan(0x52C000FA, "castamir")
+    mg.clone_record_from(cas_pres_pool, 0x52C0054A)
+    assert mg.set_array(cas_pres_pool, 0xE9B632DB, list(cas_shwdn_atks))
+
+    cas_pres_node = claim_orphan(0x142003FD, "castamir")
+    mg.clone_record_from(cas_pres_node, 0x142002A0)
+    assert mg.set_scalar(cas_pres_node, 0x2306F985, 1)
+    assert mg.set_scalar(cas_pres_node, 0x190951BF, 1)
+    assert mg.set_array(cas_pres_node, 0xE6A2E99F, [cas_pres_pool])
+
+    cur_pres = [x for x in mg.get_array(cas_tree, 0xB73057C2) if x != NONE and x != cas_pres_node]
+    assert mg.set_array(cas_tree, 0xB73057C2, [cas_pres_node] + cur_pres)
+
+    # 9. Clean silent Showdown Dialog.Event (0x8EB00155: immediate clean cut, zero 18s hang!)
+    #    + Option B Combat VO chain (0xA6E00018 -> 0xA0D020BD -> 0x84900696 -> 0x8EB00E1C, 7 GVM=1 lines!)
+    cbt_atoms = [
+        single_atom(0x8EB01A4F),  # dx_Go03_070c_010_Castamir
+        single_atom(0x8EB03A07),  # dx_Go03_080a_020_Castamir
+        single_atom(0x8EB026ED),  # dx_Go03_070_010_Castamir
+        single_atom(0x8EB01CE0),  # dx_Go03_070_030_Castamir
+        single_atom(0x8EB009EE),  # dx_Go03_070b_010_Castamir
+        atom_by_suffix(0x8EB0177F, "dx_Bl04_085_090_Castamir"),
+        atom_by_suffix(0x8EB0177F, "dx_Bl04_085_100_Castamir"),
+    ]
+    assert len(cbt_atoms) == 7 and len(set(cbt_atoms)) == 7
+
+    cas_shwdn_dlg = claim_orphan(0x8EB00155, "castamir")  # OLD_dx_BlS02_090_01EltarielRZ (0-xref, dc=23)
+    mg.clone_record_from(cas_shwdn_dlg, 0x8EB00A63)
+    assert mg.set_array(cas_shwdn_dlg, 0x320EF441, [])
+    assert mg.set_scalar(cas_shwdn_dlg, 0x0FFFBED5, 3)
+    assert mg.set_scalar(cas_shwdn_dlg, 0xB0913038, empty_atom)
+    assert mg.set_scalar(cas_shwdn_dlg, 0x867E6D63, 1)
+    assert mg.set_scalar(cas_shwdn_dlg, 0x96D5312C, 1)
+    assert mg.set_scalar(cas_shwdn_dlg, 0x77495903, 1)
+    assert mg.set_scalar(cas_shwdn_dlg, 0x4712593B, f1100)
+    assert mg.set_scalar(cas_shwdn_dlg, 0xC927856F, f1100)
+    assert mg.set_scalar(cas_shwdn_dlg, 0x5338B2FB, empty_atom)
+    assert mg.set_scalar(cas_shwdn_dlg, 0xC0EFBE12, 1)
+
+    # Source_IsCastamir: 0x27800491 (vanilla CharacterModel, 0-xref! NEVER 0x27800001 or 0x278004C7!)
+    gc_castamir = claim_orphan(0x27800491, "castamir")
+    mg.clone_record_from(gc_castamir, 0x27800000)
+    assert mg.set_array(gc_castamir, 0x94E7CD80, [STR_CASTAMIR])
+
+    cond_castamir = claim_orphan(0x30600039, "castamir")
+    mg.clone_record_from(cond_castamir, 0x3060043E)
+    assert mg.set_scalar(cond_castamir, 0xF9408122, gc_castamir)
+
+    cas_dlg_act = claim_orphan(0x84900695, "castamir")
+    mg.clone_record_from(cas_dlg_act, 0x84904184)
+    assert mg.set_scalar(cas_dlg_act, 0x55D509E8, cas_shwdn_dlg)
+    assert mg.set_scalar(cas_dlg_act, 0x6E80C73A, b_00)
+    assert mg.set_scalar(cas_dlg_act, 0xB6EEBB3C, b_00)
+
+    cas_anim_hook = claim_orphan(0xA0D020BB, "castamir")
+    mg.clone_record_from(cas_anim_hook, 0xA0D041B1)
+    assert mg.set_array(cas_anim_hook, 0x2CBF6390, [cond_castamir])
+    assert mg.set_scalar(cas_anim_hook, 0x0B1D03BD, 0x8490021C)
+
+    cas_dlg_hook = claim_orphan(0xA0D020BC, "castamir")
+    mg.clone_record_from(cas_dlg_hook, 0xA0D041B1)
+    assert mg.set_array(cas_dlg_hook, 0x2CBF6390, [cond_castamir])
+    assert mg.set_scalar(cas_dlg_hook, 0x0B1D03BD, cas_dlg_act)
+
+    pr_anim_keys_all = (
+        0xA6E014E4, 0xA6E01C98, 0xA6E013E1, 0xA6E0304A,
+        0xA6E002C3, 0xA6E0038B, 0xA6E0432C, 0xA6E00F89,
+        0xA6E0079F, 0xA6E02663, 0xA6E00996, 0xA6E04817,
+        0xA6E00BA8, 0xA6E01242, 0xA6E0165B, 0xA6E015E6,
+        0xA6E01422, 0xA6E02887, 0xA6E00FFC, 0xA6E02AE2,
+        0xA6E002AA, 0xA6E00E70, 0xA6E042D5, 0xA6E021CB,
+        0xA6E01F81, 0xA6E03A11, 0xA6E03D90, 0xA6E041E5,
+        0xA6E00693, 0xA6E037E5, 0xA6E02174, 0xA6E045FB,
+        0xA6E000DA, 0xA6E01526, 0xA6E042FD, 0xA6E02274,
+        0xA6E03B81, 0xA6E0277C, 0xA6E03D32, 0xA6E02FC2,
+        0xA6E02286, 0xA6E03A22,
+    )
+    for kref in pr_anim_keys_all:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != cas_anim_hook]
+        assert 0xA0D0022B in hooks, f"Missing 0xA0D0022B on PR key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D0022B) + 1, cas_anim_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+
+    pr_dlg_keys = (
+        0xA6E02C3C, 0xA6E00FE0, 0xA6E032D8, 0xA6E03F11,
+        0xA6E04249, 0xA6E02517, 0xA6E01358, 0xA6E036AB,
+        0xA6E00933, 0xA6E00915, 0xA6E0031D, 0xA6E03A58,
+        0xA6E02413, 0xA6E03159, 0xA6E046E5,
+        0xA6E02A7E, 0xA6E020A4, 0xA6E020A5, 0xA6E030EC,
+        0xA6E03C30, 0xA6E01112, 0xA6E01113,
+        0xA6E03A53, 0xA6E041A5, 0xA6E03344, 0xA6E028D3,
+        0xA6E03A98, 0xA6E01A02, 0xA6E029B5,
+    )
+    for kref in pr_dlg_keys:
+        hooks = [x for x in mg.get_array(kref, 0x4EA9AD00) if x != NONE and x != cas_dlg_hook]
+        assert 0xA0D0022C in hooks, f"Missing 0xA0D0022C on PR_Dialog key 0x{kref:08X}"
+        hooks.insert(hooks.index(0xA0D0022C) + 1, cas_dlg_hook)
+        assert mg.set_array(kref, 0x4EA9AD00, hooks)
+
+    # Option B Combat VO: 0xA6E00018(dc=1) -> 0xA0D020BD(vc=4) -> 0x84900696 -> 0x8EB00E1C (7 GVM=1 lines!)
+    cas_vo_dlg = claim_orphan(0x8EB00E1C, "castamir")  # dx_seq_ZonMinIth2003B_orc4 (0-xref, dc=23)
+    mg.clone_record_from(cas_vo_dlg, 0x8EB00A63)
+    assert mg.set_array(cas_vo_dlg, 0x320EF441, cbt_atoms)
+    assert mg.set_scalar(cas_vo_dlg, 0x0FFFBED5, 3)
+    assert mg.set_scalar(cas_vo_dlg, 0x4CED6E3A, b_00)
+    assert mg.set_scalar(cas_vo_dlg, 0x4712593B, f45)
+    assert mg.set_scalar(cas_vo_dlg, 0xC927856F, f45)
+    assert mg.set_scalar(cas_vo_dlg, 0xC0EFBE12, 1)
+    assert mg.set_array(cas_vo_dlg, 0x587ADED5, [])
+
+    cas_vo_act = claim_orphan(0x84900696, "castamir")
+    mg.clone_record_from(cas_vo_act, 0x849010A7)
+    assert mg.set_scalar(cas_vo_act, 0x55D509E8, cas_vo_dlg)
+
+    cas_vo_hk = claim_orphan(0xA0D020BD, "castamir")
+    mg.clone_record_from(cas_vo_hk, 0xA0D041B1)
+    assert mg.set_scalar(cas_vo_hk, 0x0B1D03BD, cas_vo_act)
+    assert mg.set_array(cas_vo_hk, 0x2CBF6390, [cond_castamir])
+
+    cas_vo_key = claim_orphan(0xA6E00018, "castamir")  # dx_D3FMP_020a_010_ws1 (0-xref, dc=1)
+    assert mg.set_array(cas_vo_key, 0x4EA9AD00, [cas_vo_hk])
+
+    return {
+        "v109_wcl_count": len(wcl_list),
+        "v109_gc51_total": len(cur_gc51),
+        "v109_cas_hp": 135000.0,
+        "v109_cas_dmg_m": 8000.0,
+        "v109_cas_dmg_r": 5500.0,
+        "v109_cas_role": f"0x{cas_role:08X}",
+        "v109_cas_ui": "UI_Orc_pr1_Inf_Idle_Subtle_A(0x3EB000FD RO)",
+        "v109_cas_cbt_atoms": len(cbt_atoms),
+        "v109_cas_vo_key": f"0x{cas_vo_key:08X}",
+        "v109_cas_vo_dlg": f"0x{cas_vo_dlg:08X}",
+        "v109_cas_shwdn_dlg": f"0x{cas_shwdn_dlg:08X}(silent)",
+        "v109_cas_gc": f"0x{gc_castamir:08X}",
+    }
+
+
+def patch_v110_castamir_polish(mg: MutableGadb) -> dict[str, object]:
+    """v110: General Castamir (#11) persistence (27/27 bundle lists), 2.5-3.5s sword finishers, and filtered war VO.
+
+    - Adds Server.NPCBundle:Castamir [0x11700040] to all 27 regional/siege NPCBundleLists (mirrors Baranor).
+    - Clones AI_Gondorian_Instakill cooldown (0x9960005E: 10-30s -> 0x99600082: 2.5-3.5s) via 0-xref orphans
+      (0x6D2000C3=2.5s, 0x6D2003BF=3.5s, 0x20E000BE) + 6 exclusive 0x58F clones in cas_ik_pool [0x52C000EB].
+      ZERO bombs / ThrowingAxe / Sup_Smoke / ShieldBash. Does NOT touch shared 0x9960005E or Idril.
+    - Filters Castamir combat VO [0x8EB00E1C] from 7 -> 4 strong GVM=1 PT-BR war/command lines (drops dying whispers
+      dx_Bl04_085_090/100 and off-context dx_Go03_070b_010), raises priority/range 45 -> 75, lowers action CD 5.0 -> 2.0s.
+    - Preserves 10/10 LOCKED_OK intact.
+    """
+    NONE = 0xFFFFFFFF
+
+    # 1. Persistence: add 0x11700040 to all 27 regional/siege NPCBundleLists (mirrors Baranor 0x1170003A)
+    cas_bundle = 0x11700040
+    bundle_lists_27 = (
+        0x84200065, 0x84200084, 0x8420007E, 0x8420004E, 0x84200053, 0x84200075,
+        0x84200078, 0x84200002, 0x8420006A, 0x84200070, 0x84200017, 0x84200048,
+        0x84200047, 0x84200046, 0x8420005B, 0x84200039, 0x84200006, 0x84200010,
+        0x84200072, 0x84200056, 0x84200069, 0x84200037, 0x84200083, 0x84200003,
+        0x8420005F, 0x84200063, 0x84200041,
+    )
+    bl_added = 0
+    for bl_ref in bundle_lists_27:
+        bl = [x for x in mg.get_array(bl_ref, 0x7AB8B862) if x != NONE]
+        if cas_bundle not in bl:
+            bl.append(cas_bundle)
+            assert mg.set_array(bl_ref, 0x7AB8B862, bl), f"Failed to add Castamir bundle to 0x{bl_ref:08X}"
+            bl_added += 1
+
+    # 2. Sword finishers: clone 0x9960005E (10-30s!) -> 0x99600082 (2.5-3.5s) + 6 exclusive 0x58F IK clones
+    opt_min = claim_orphan(0x6D2000C3, "castamir")
+    mg.clone_record_from(opt_min, 0x6D20068A)
+    assert mg.set_scalar(opt_min, 0x0A9F2D31, f32_word(2.5))
+
+    opt_max = claim_orphan(0x6D2003BF, "castamir")
+    mg.clone_record_from(opt_max, 0x6D200C10)
+    assert mg.set_scalar(opt_max, 0x0A9F2D31, f32_word(3.5))
+
+    cas_cd_ik = claim_orphan(0x99600082, "castamir")
+    mg.clone_record_from(cas_cd_ik, 0x9960005E)
+    assert mg.set_scalar(cas_cd_ik, 0x31B676AF, mg.append_vec2_atom(2.5, 3.5))
+    assert mg.set_array(cas_cd_ik, 0xE3B6584F, [opt_min])
+    assert mg.set_array(cas_cd_ik, 0x120223E1, [opt_max])
+
+    cas_cd_pred_ik = claim_orphan(0x20E000BE, "castamir")
+    mg.clone_record_from(cas_cd_pred_ik, 0x20E00037)
+    assert mg.set_scalar(cas_cd_pred_ik, 0x716240D3, cas_cd_ik)
+
+    ik_specs = (
+        (0x58F01060, 0x58F00039),  # AI_Gondo_Bip_KD_InstaKill_B
+        (0x58F01116, 0x58F0003A),  # AI_Gondo_Bip_KD_InstaKill_F
+        (0x58F0117C, 0x58F0003B),  # AI_Gondo_Bip_KD_InstaKill_L
+        (0x58F0118E, 0x58F0003C),  # AI_Gondo_Bip_KD_InstaKill_R
+        (0x58F011FB, 0x58F036FE),  # AI_Gondo_Bip_Standing_InstaKill_B
+        (0x58F011FC, 0x58F036FF),  # AI_Gondo_Bip_Standing_InstaKill_F
+    )
+    new_ik_atks: list[int] = []
+    for dst_atk, src_atk in ik_specs:
+        claim_orphan(dst_atk, "castamir")
+        mg.clone_record_from(dst_atk, src_atk)
+        preds = [x for x in mg.get_array(dst_atk, 0xBABC0C3C) if x != NONE]
+        assert 0x20E00037 in preds, f"Missing 0x20E00037 in src IK attack 0x{src_atk:08X}"
+        preds = [cas_cd_pred_ik if x == 0x20E00037 else x for x in preds]
+        assert mg.set_array(dst_atk, 0xBABC0C3C, preds)
+        new_ik_atks.append(dst_atk)
+
+    cas_ik_pool = 0x52C000EB
+    assert mg.set_array(cas_ik_pool, 0xE9B632DB, new_ik_atks)
+
+    # 3. Filtered PT-BR war/command VO (7 -> 4 strong lines; zero dying whispers) + stronger volume/CD
+    def single_atom(dref: int) -> int:
+        arr = [x for x in mg.get_array(dref, 0x320EF441) if x not in (NONE, 0)]
+        assert len(arr) == 1, f"Expected 1 atom on 0x{dref:08X}, got {len(arr)}"
+        return arr[0]
+
+    war_atoms = [
+        single_atom(0x8EB01A4F),  # dx_Go03_070c_010_Castamir: "Esses orcs estao infestando as nossas terras."
+        single_atom(0x8EB03A07),  # dx_Go03_080a_020_Castamir: "Estao se preparando para um ataque final. Mais virao."
+        single_atom(0x8EB026ED),  # dx_Go03_070_010_Castamir:  "Rapido, antes que mais cheguem."
+        single_atom(0x8EB01CE0),  # dx_Go03_070_030_Castamir:  "Rapido!"
+    ]
+    assert len(war_atoms) == 4 and len(set(war_atoms)) == 4
+    f75 = f32_word(75.0)
+    cas_vo_dlg = 0x8EB00E1C
+    assert mg.set_array(cas_vo_dlg, 0x320EF441, war_atoms)
+    assert mg.set_scalar(cas_vo_dlg, 0x4712593B, f75)
+    assert mg.set_scalar(cas_vo_dlg, 0xC927856F, f75)
+
+    cas_vo_act = 0x84900696
+    assert mg.set_scalar(cas_vo_act, 0xD5A6B0A9, f32_word(2.0))
+
+    return {
+        "v110_cas_bundle_lists_added": bl_added,
+        "v110_cas_bundle_lists_total": 27,
+        "v110_cas_ik_cd": "2.5-3.5s",
+        "v110_cas_ik_atks": len(new_ik_atks),
+        "v110_cas_vo_atoms": len(war_atoms),
+        "v110_cas_vo_act_cd": 2.0,
+    }
+
+
+def patch_v111_castamir_vo_and_persist(mg: MutableGadb) -> dict[str, object]:
+    """v111: General Castamir (#11) repeating combat VO (0x0FFFBED5: 3->0), act CD 3.0s, and clean InventorySetup.
+
+    - Sets cas_vo_dlg [0x8EB00E1C] 0x0FFFBED5 = 0 (infinite repeating combat bark mode, matching
+      CastamirCombat / BalrogCombat / IsildurCombat / WitchKingCombat / SuladanCombat).
+    - Aligns cas_vo_act [0x84900696] 0xD5A6B0A9 = 3.0s (paired with 4500ms world/pit, 9000ms siege in v0.14.18-dev).
+    - Removes FactionPlayerFollower [0x6E4009AF] and Item_DoNotInterrogate [0x6E400D1A] from Castamir's
+      InventorySetup [0x48D00058] (both lists), matching Baranor & Idril 100%.
+    - Preserves 10/10 LOCKED_OK intact.
+    """
+    NONE = 0xFFFFFFFF
+
+    cas_vo_dlg = 0x8EB00E1C
+    assert mg.set_scalar(cas_vo_dlg, 0x0FFFBED5, 0)
+    cas_vo_act = 0x84900696
+    assert mg.set_scalar(cas_vo_act, 0xD5A6B0A9, f32_word(3.0))
+
+    cas_inv = 0x48D00058
+    drop_items = {0x6E4009AF, 0x6E400D1A}
+    removed_total = 0
+    for lhash in (0x4877A6C8, 0x84385676):
+        cur = [x for x in mg.get_array(cas_inv, lhash) if x != NONE]
+        new_l = [x for x in cur if x not in drop_items]
+        removed_total += (len(cur) - len(new_l))
+        assert 0x6E4009AF not in new_l and 0x6E400D1A not in new_l
+        assert 0x6E4011DB in new_l, "Gondorian_1HS_CaptainSword missing!"
+        assert mg.set_array(cas_inv, lhash, new_l)
+
+    return {
+        "v111_cas_vo_mode": 0,
+        "v111_cas_vo_act_cd": 3.0,
+        "v111_cas_inv_removed": removed_total,
+    }
+
+
+def patch_v112_castamir_fast_pit(mg: MutableGadb) -> dict[str, object]:
+    """v112: General Castamir (#11) fast Fight Pit intro cut (BipInf_UnSheathe only, 1.97s).
+
+    - Keeps ONLY [0x58F00F73] (0x08902875 BipInf_UnSheathe, ~1.97s) in cas_shwdn_pool [0x52C000FA],
+      removing 0x58F00FC7 (dis_shwdwn_gond_A, ~13.90s) and 0x58F00FE9 (dis_shwdwn_gond_B, ~13.37s)
+      to eliminate the ~16s silent pose wait before combat begins (0 new dc=54 slots spent).
+    - Preserves 10/10 LOCKED_OK intact.
+    """
+    cas_pres_pool = 0x52C000FA
+    assert mg.set_array(cas_pres_pool, 0xE9B632DB, [0x58F00F73])
+    return {
+        "v112_cas_shwdn_pool": "[0x58F00F73]",
+        "v112_cas_shwdn_clip": "BipInf_UnSheathe(1.97s)",
+    }
+
+
+def pack_oodle_gamedb_arch06(
+    db_bytes: bytes,
+    out_arch: Path,
+    oodle_dll: Path = OODLE_DLL,
+    compressor: int = 8,
+    level: int = 6,
+) -> dict[str, object]:
+    """Pack database\\game\\game.gamedb into an Oodle 5 (Kraken) compressed LTAR v4 .arch06.
+
+    Uses the user's local oo2core_5_win64.dll via ctypes at build time ONLY (never redistributed).
+    Every compressed chunk is round-trip verified in memory via OodleLZ_Decompress.
+    """
+    t0 = time.perf_counter()
+    assert oodle_dll.is_file(), f"Missing local Oodle 5 DLL: {oodle_dll}"
+    lib = ctypes.WinDLL(str(oodle_dll))
+
+    c_fn = lib.OodleLZ_Compress
+    c_fn.argtypes = [
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t, ctypes.c_void_p,
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_ssize_t,
+    ]
+    c_fn.restype = ctypes.c_ssize_t
+
+    d_fn = lib.OodleLZ_Decompress
+    d_fn.argtypes = [
+        ctypes.c_void_p, ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_ssize_t,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ssize_t, ctypes.c_int,
+    ]
+    d_fn.restype = ctypes.c_ssize_t
+
+    n_fn = lib.OodleLZ_GetCompressedBufferSizeNeeded
+    n_fn.argtypes = [ctypes.c_ssize_t]
+    n_fn.restype = ctypes.c_ssize_t
+
+    names_tbl = bytearray()
+
+    def add_name(s: str) -> int:
+        off = len(names_tbl)
+        names_tbl.extend(s.encode("utf-8") + b"\0")
+        return off
+
+    n_root = add_name("")
+    n_db = add_name("database")
+    n_game = add_name("database\\game")
+    n_file = add_name("game.gamedb")
+
+    f_cnt, d_cnt = 1, 3
+    s_len = len(names_tbl)
+    index_end = 48 + s_len + 30 * f_cnt + 16 * d_cnt
+    gap = 6 * f_cnt
+    data_start = index_end + gap
+
+    comp_cap = int(n_fn(65536))
+    cbuf = ctypes.create_string_buffer(comp_cap)
+    dbuf = ctypes.create_string_buffer(65536)
+
+    payload = bytearray()
+    pos = 0
+    total_chunks = 0
+    compressed_chunks = 0
+    raw_chunks = 0
+    total_len = len(db_bytes)
+
+    while pos < total_len:
+        chunk = db_bytes[pos : pos + 65536]
+        raw_len = len(chunk)
+        total_chunks += 1
+        clen = int(c_fn(compressor, chunk, raw_len, cbuf, level, None, None, None, None, 0))
+        if 0 < clen < raw_len:
+            cdata = cbuf.raw[:clen]
+            dlen = int(d_fn(cdata, clen, dbuf, raw_len, 1, 0, 0, None, 0, None, None, None, 0, 3))
+            if dlen != raw_len or dbuf.raw[:raw_len] != chunk:
+                raise RuntimeError(
+                    f"Oodle round-trip mismatch at offset {pos}: dlen={dlen} expected={raw_len}"
+                )
+            payload += struct.pack("<ii", clen, raw_len)
+            payload += cdata
+            compressed_chunks += 1
+        else:
+            payload += struct.pack("<ii", raw_len, raw_len)
+            payload += chunk
+            raw_chunks += 1
+        pad = (-len(payload)) % 4
+        if pad:
+            payload += b"\x00" * pad
+        pos += raw_len
+
+    ltar_hdr = struct.pack("<4s5i24s", b"LTAR", 4, s_len, d_cnt, f_cnt, 1, b"\x00" * 24)
+    file_rec = struct.pack("<iqqqBB", n_file, data_start, len(payload), total_len, 1, 9)
+    folders = (
+        struct.pack("<4i", n_root, 1, -1, 0)
+        + struct.pack("<4i", n_db, 2, -1, 0)
+        + struct.pack("<4i", n_game, -1, -1, 1)
+    )
+    out_arch.parent.mkdir(parents=True, exist_ok=True)
+    out_arch.write_bytes(ltar_hdr + names_tbl + file_rec + folders + (b"\x00" * gap) + payload)
+
+    dt = time.perf_counter() - t0
+    stats = {
+        "compressor": f"Kraken({compressor})/lvl={level}",
+        "total_chunks": total_chunks,
+        "compressed_chunks": compressed_chunks,
+        "raw_chunks": raw_chunks,
+        "raw_bytes": total_len,
+        "stored_bytes": len(payload),
+        "arch_bytes": out_arch.stat().st_size,
+        "ratio": round(total_len / max(len(payload), 1), 2),
+        "elapsed_s": round(dt, 3),
+    }
+    print(f"  [OODLE5] {stats}")
+    return stats
+
+
 def build_unified(unlocked_bosses: set[str] | None = None, update_locks: set[str] | None = None) -> None:
     t0 = time.perf_counter()
     reset_orphan_claims()
@@ -5487,6 +10139,54 @@ def build_unified(unlocked_bosses: set[str] | None = None, update_locks: set[str
     stats.update(patch_v74_sisters_and_shared_nazgul_showdown(mg))
     stats.update(patch_v75_balrog_showdown(mg))
     stats.update(patch_v76_sisters_subtitle_polish(mg))
+    stats.update(patch_v77_sauron_warform_stage1(mg))
+    stats.update(patch_v78_sauron_warform_stage1b(mg))
+    stats.update(patch_v79_sauron_warform_stage2(mg))
+    v95_xbow_ad_snap = snapshot_v95_minixbow_animdef(mg)
+    def _read_atom_str(aoff: int) -> str:
+        if aoff < mg.fg.pool_size:
+            ao = mg.fg.pool_start + aoff
+            e = mg.fg.raw.find(b"\x00", ao, mg.fg.pool_end)
+            return bytes(mg.fg.raw[ao:e]).decode("utf-8", errors="replace") if e >= 0 else ""
+        eo = aoff - mg.fg.pool_size
+        e = mg.fg.extra_pool.find(b"\x00", eo)
+        return bytes(mg.fg.extra_pool[eo:e]).decode("utf-8", errors="replace") if e >= 0 else ""
+    idril_savior_020306 = [
+        a for a in mg.get_array(0x8EB0000D, 0x320EF441)
+        if a not in (0xFFFFFFFF, 0) and _read_atom_str(a).endswith(("_02", "_03", "_06"))
+    ]
+    assert len(idril_savior_020306) == 3, f"Expected 3 NPCSavior_Idril _02/_03/_06 atoms, got {len(idril_savior_020306)}"
+    stats.update(patch_v80_sauron_warform_stage3(mg))
+    stats.update(patch_v81_sauron_warform_combat_polish(mg))
+    stats.update(patch_v82_sauron_warform_persist_voices_showdown(mg))
+    stats.update(patch_v83_sauron_warform_siege_engagement(mg))
+    stats.update(patch_v84_sauron_warform_anti_apose(mg))
+    stats.update(patch_v85_annatar_fairform_etapa1(mg))
+    stats.update(patch_v86_annatar_fixes(mg))
+    stats.update(patch_v87_annatar_fairform_rig_safe_fix(mg))
+    stats.update(patch_v88_annatar_complete(mg))
+    stats.update(patch_v89_annatar_final_polish(mg))
+    stats.update(patch_v90_baranor_stage1(mg))
+    stats.update(patch_v91_baranor_stage2(mg))
+    stats.update(patch_v92_baranor_polish(mg))
+    stats.update(patch_v93_baranor_stage2_final(mg))
+    stats.update(patch_v94_baranor_offline_fix(mg))
+    stats.update(patch_v95_baranor_pit_bomb_exec_xbow(mg, v95_xbow_ad_snap))
+    stats.update(patch_v96_baranor_stage2_close(mg))
+    stats.update(patch_v97_baranor_revert_node_type_and_fire(mg))
+    stats.update(patch_v98_baranor_fight_pit_playbook(mg))
+    stats.update(patch_v99_baranor_stage3_voices_showdown(mg))
+    stats.update(patch_v101_baranor_base_voices_and_superarmor(mg))
+    stats.update(patch_v102_baranor_clean_ptbr_audio_split(mg))
+    stats.update(patch_v103_baranor_curated_ptbr_lines(mg))
+    stats.update(patch_v104_idril_captain(mg))
+    stats.update(patch_v105_idril_complete(mg, idril_savior_020306, enable_smoke=False, enable_axe=False))
+    stats.update(patch_v106_idril_firebomb_no_taunt(mg, enable_axe=False))
+    stats.update(patch_v108_idril_no_axe_and_gvm_voices(mg))
+    stats.update(patch_v109_castamir_stage1(mg))
+    stats.update(patch_v110_castamir_polish(mg))
+    stats.update(patch_v111_castamir_vo_and_persist(mg))
+    stats.update(patch_v112_castamir_fast_pit(mg))
     flushed = mg.flush()
     out_bytes = fg.build_bytes()
 
@@ -5497,14 +10197,14 @@ def build_unified(unlocked_bosses: set[str] | None = None, update_locks: set[str
         print(f"  {bname:10s}: {bmsg}")
 
     if update_locks:
-        update_lock_file(out_bytes, LOCK_JSON, update_locks, "build_v76_final")
+        update_lock_file(out_bytes, LOCK_JSON, update_locks, "build_v77_final")
         print(f"UPDATED LOCKFILE {LOCK_JSON} for {sorted(update_locks)}")
 
     out_db = BUILD_ROOT / "unified" / "database" / "game" / "game.gamedb"
     out_arch = BUILD_ROOT / "BossCaptains_Unified.arch06"
     out_db.parent.mkdir(parents=True, exist_ok=True)
     out_db.write_bytes(out_bytes)
-    pack_uncompressed_gamedb_arch06(out_bytes, out_arch)
+    pack_oodle_gamedb_arch06(out_bytes, out_arch)
 
     dt = time.perf_counter() - t0
     arch_sha = hashlib.sha256(out_arch.read_bytes()).hexdigest().upper()

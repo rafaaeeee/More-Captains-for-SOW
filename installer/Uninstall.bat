@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 
-title Boss Captains Unified v76 + v0.10.10 - Uninstaller
+title Boss Captains Unified v113 + v0.14.20 - Uninstaller
 
 echo ========================================================================
-echo   Boss Captains Unified (v76 + CaptainForms.dll v0.10.10) - UNINSTALLER
+echo   Boss Captains Unified (v113 + CaptainForms.dll v0.14.20) - UNINSTALLER
 echo   Middle-earth: Shadow of War (Steam v1.21)
 echo ========================================================================
 echo.
@@ -143,7 +143,7 @@ echo       [KEPT]    x64\bink2w64.dll (untouched)
 
 :DONE_MSG
 echo.
-echo [DONE] Boss Captains Unified v76 + v0.10.10 uninstalled successfully!
+echo [DONE] Boss Captains Unified v113 + v0.14.20 uninstalled successfully!
 goto :FINISH
 
 :ERR_GAME_RUNNING

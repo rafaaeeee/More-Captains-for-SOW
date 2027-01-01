@@ -23,9 +23,10 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Game files / Mod Loader proxy (NEVER commit)
+# Game files / Mod Loader proxy / Oodle (NEVER commit)
 bink2w64.dll
 bink2w64_.dll
+oo2core_5_win64.dll
 ShadowOfWar.exe
 *.arch06
 *.bak_*

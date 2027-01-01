@@ -12,7 +12,7 @@ MODLOADERAPI OnRegisterMenuAPI(ModLoader::MenuAPI* api)
 
 MODLOADERAPI OnPluginLoad(ModLoader::PluginAPI* api)
 {
-	api->RegisterPlugin("Captain Forms", "CaptainForms", { 0, 6, 2 }, "Boss Captains converter (Tar-Goroth Balrog & Witch-king of Angmar), zero-VirtualQuery Conquest preload/repair, staggered Siege 0x41B6B4 leash, and model/weapon tools.");
+	api->RegisterPlugin("Captain Forms", "CaptainForms", { 0, 14, 20 }, "Boss Captains converter (10/10 sealed + #11 General Castamir: persist GP_Castimir 0x91F31B19, fast Pit 1.97s, 1x PIT-INTRO).");
 
 	std::thread(Mod::InitalizeMod).detach();
 }

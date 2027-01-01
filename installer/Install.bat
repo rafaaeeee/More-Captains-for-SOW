@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 
-title Boss Captains Unified v76 + v0.10.10 - Installer
+title Boss Captains Unified v113 + v0.14.20 - Installer
 
 echo ========================================================================
-echo   Boss Captains Unified (v76 + CaptainForms.dll v0.10.10) - INSTALLER
+echo   Boss Captains Unified (v113 + CaptainForms.dll v0.14.20) - INSTALLER
 echo   Middle-earth: Shadow of War (Steam v1.21)
 echo ========================================================================
 echo.
@@ -136,7 +136,7 @@ echo       - Mod archive : "%GAME_DIR%\mods\BossCaptains_Unified.arch06"
 echo       - Plugin DLL  : "%GAME_DIR%\x64\plugins\CaptainForms.dll"
 echo       - Config file : "%GAME_DIR%\x64\default.archcfg"
 echo.
-echo [DONE] Boss Captains Unified v76 + v0.10.10 installed successfully!
+echo [DONE] Boss Captains Unified v113 + v0.14.20 installed successfully!
 echo        Press [F8] in-game to open the Captain Forms panel.
 goto :FINISH
 

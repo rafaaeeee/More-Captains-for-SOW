@@ -21,7 +21,7 @@ import gadb_read
 SCHEMA = Path(r"C:\Users\Rafael\.gemini\config\skills\shadow-of-war-modding\references\lordmonstey\sow-weapon-modding-guide\schema\field_names.json")
 V47_IDX = Path(r"C:\Users\Rafael\.gemini\antigravity\scratch\balrog-mod\cache\sow_index_v4_7.sqlite")
 
-ALL_BOSSES = ("balrog", "witchking", "isildur", "sisters", "suladan", "helm")
+ALL_BOSSES = ("balrog", "witchking", "isildur", "sisters", "suladan", "helm", "sauron_warform", "annatar", "baranor", "idril", "castamir")
 
 # Full transitive closure seeds (SQLite-verified: combat + models + inv + stats + AI/perception/alertness/threat + audio keys!)
 BOSS_SEEDS: dict[str, list[int]] = {
@@ -50,6 +50,114 @@ BOSS_SEEDS: dict[str, list[int]] = {
         0x00600028, 0xA6E00003, 0xA0D000E2, 0xA0D000ED,
         0x85100000, 0x21F00008, 0x53000014, 0x5300000E,
     ],
+    "sauron_warform": [
+        # Nucleo / combate / audio / Showdown
+        0x85100087, 0x21F000DC, 0x48D0004D, 0x92B00020, 0x40200029,
+        0x7F20001D, 0x14200000, 0x0060001C, 0xA6E00B57, 0xA0D00133,
+        0xA0D0020B, 0x8EB0040C, 0x8EB00862,
+        # Aneis exclusivos v84 (sem Bip_Avoid/Idle/Flair_LR/Taunt)
+        0x4C1000B6, 0x4C1000B7, 0x4C1000B8,
+        0x22900003, 0x22900006, 0x22900007,
+    ],
+    "annatar": [
+        # Nucleo / modelo / arvore / inventario / stats / UI / ranges exclusivos
+        0x851000EF, 0x21F00077, 0x48D0004E, 0x92B00021, 0x4020002A,
+        0xA660009E, 0xA660011B, 0xA660000F, 0xA660026C,
+        # Pools / nodes / ataques / CADs / cooldowns exclusivos
+        0x52C00221, 0x52C0042E, 0x52C005F4, 0x52C00378,
+        0x1420041E, 0x142000A4, 0x14200110, 0x14200189,
+        0x58F0385C, 0x58F01DA8, 0x089030AB, 0x93201D6B,
+        0x99600022, 0x9960007E, 0x99600077,
+        0x58F035AA, 0x93200405, 0x9320245F, 0x9320063C,
+        # Orfaos exclusivos v88/v89: Cleave
+        0x23100010, 0x59000051, 0x4F30001C,
+        # Orfaos exclusivos v89: Cooldown Melee_Close
+        0x99600063, 0x20E0008D,
+        # Orfaos exclusivos v88/v89: 13 Vozes PT-BR (0x00600055)
+        0x00600055, 0xA6E00008, 0xA0D00227, 0x849001F7, 0x8EB00A7D,
+        0xA0D00228, 0x84900678, 0x8EB00C57,
+        # Orfaos exclusivos v88/v89: Showdown / Fight Pit (sem 0x27800051 / PR_* / PR_Dialog_* / 5 slots dc=54 livres!)
+        0x08900884, 0x08900E95, 0x089015BD, 0x08901E05, 0x08901FEA,
+        0x58F00950, 0x58F0095F, 0x58F009CE, 0x58F009CF, 0x58F00A1A,
+        0x0BA006C7, 0x278001D8, 0x30600025, 0x84900690,
+        0xA0D00229, 0xA0D0022A,
+    ],
+    "baranor": [
+        # Nucleo / modelo / arvore (States=[]) / inventario / stats / role / UI
+        0x851000A5, 0x21F000DF, 0x48D00021, 0x40200017, 0x87A00333,
+        0x32600002, 0x32600003, 0x32600004,
+        0x3C500028, 0x3EB000FD, 0x0E500014,
+        # CCP / block / recoil / pools / nodes / attacks / cooldowns / xbow / bomb
+        0x7F200027, 0x3AA00006, 0x3AA0000D,
+        0x14200165, 0x142001D5, 0x142001E3, 0x142001FE, 0x1420020F, 0x14200210, 0x1420021C,
+        0x52C0007E, 0x52C000A3, 0x52C000AD, 0x52C000B2, 0x52C000C2, 0x52C000C3,
+        0x6E40001F, 0x6E400929, 0x99600065, 0x99600074, 0x99600072, 0x58F00C1D, 0x089000B4,
+        # Fight Pit FP_ONLY (exclusivos Baranor)
+        0x3910008C, 0x8B400061, 0x17800032, 0x3150004C, 0x571000D7,
+        # Showdown exclusivo Baranor (3 slots dc=54 usados; sem PR_*/PR_Dialog_*/2 livres/0x27800051)
+        0x08902875, 0x08902981, 0x089037C5, 0x0BA00195,
+        0x52C000C4, 0x14200255, 0x278001F9, 0x30600029,
+        0x84900691, 0xA0D0022B, 0xA0D0022C,
+        # Vozes PT-BR exclusivas v100/v102/v103 (Option B, ZERO 0x006!)
+        0xA6E0000D, 0xA0D0022D, 0x84900692, 0x8EB00218, 0x8EB01F02,
+    ],
+    "idril": [
+        # Nucleo / modelo / template / arvore / inventario / stats / role / UI
+        0x851000AA, 0x64800070, 0x21F00026, 0x48D0000E, 0x87A0027A,
+        0x32600005, 0x32600006, 0x32600009,
+        0x3C500038, 0x3EB00143, 0x0E50001A,
+        # Bomba de Fogo segura (0x14200318 + clones), anti-taunt (0x14200325 / 0x1420037E), Exec/Melee/Pools
+        0x14200318, 0x52C000C8, 0x58F00F69, 0x932007EF, 0x99600081, 0xA6600028, 0x2C9008D6,
+        0x14200325, 0x52C000DE, 0x1420037E, 0x52C000E8,
+        0x14200252, 0x14200250, 0x52C000C5, 0x52C000C6, 0x52C000C7, 0x142002DC,
+        0x2C9008B8, 0x58F00D9E, 0x58F00DD3, 0x58F00EA8,
+        0x707002BB, 0x707002CE, 0x13300030,
+        # Showdown (0x8EB0000D) + Combate PT-BR 10/10 GVM=1 (0x8EB00D32) (Option B, ZERO 0x006!)
+        0x27800334, 0x3060002B,
+        0x84900693, 0x84900694,
+        0xA0D00348, 0xA0D0075A, 0xA0D00A59,
+        0xA6E00014, 0x8EB0000D, 0x8EB00D32,
+    ],
+    "castamir": [
+        # Nucleo / modelo / arvore (States=[]) / inventario / stats / role / UI
+        0x85100016, 0x21F00106, 0x48D00058, 0x87A002EC,
+        0x3260000A, 0x3260000D, 0x3260000E, 0x0E500039,
+        # Melee / Execucoes 2.5-3.5s (6/6 clones) / Anti-Taunt / Cooldowns
+        0x142003EA, 0x52C000E9, 0x142003EC, 0x52C000EB,
+        0x142003F2, 0x52C000ED, 0x142003FA, 0x52C000EE,
+        0x99600082, 0x6D2000C3, 0x6D2003BF, 0x20E000BE,
+        0x58F01060, 0x58F01116, 0x58F0117C, 0x58F0118E, 0x58F011FB, 0x58F011FC,
+        # Showdown rapido (BipInf_UnSheathe 1.97s, zero dc=54 novos) + trigger silencioso
+        0x58F00F73, 0x52C000FA, 0x142003FD,
+        0x8EB00155, 0x27800491, 0x30600039, 0x84900695, 0xA0D020BB, 0xA0D020BC,
+        # Vozes PT-BR de combate (Option B, ZERO 0x006, 0x0FFFBED5=0, 4 falas de guerra, 3.0s)
+        0xA6E00018, 0xA0D020BD, 0x84900696, 0x8EB00E1C,
+    ],
+}
+
+# Shared multi-boss records explicitly excluded from a boss's BFS closure so future bosses stay free to edit them
+BOSS_EXCLUDE_REFS: dict[str, set[int]] = {
+    "annatar": {0x13300039},  # Combat.AOE:AI_Sauron_Fair_Expanding_AOE (xr=20 shared!)
+    "baranor": {
+        # Shared vanilla biped/orc/humanoid subtrees & shared circle/arena nodes (kept unlocked for future #10+ bosses)
+        0x70E00000, 0x14200195, 0x142002C9, 0x142004AF, 0x142004E7, 0x7F200014, 0x4A200031,
+        0x14200115, 0x142003D8, 0x14200451, 0x14200293, 0x1420005D, 0x14200382,
+        0x14200445, 0x14200370, 0x142003A9, 0x142000ED, 0x1420018C, 0x142001DF, 0x142000B9,
+    },
+    "idril": {
+        # Shared vanilla humanoid/arena/circle nodes & RO borrowed refs (kept unlocked for future #11+ bosses)
+        0x70E00000, 0x14200195, 0x142002C9, 0x142004AF, 0x142004E7, 0x7F200014, 0x4A200031,
+        0x14200115, 0x142003D8, 0x14200451, 0x14200293, 0x1420005D, 0x14200382,
+        0x14200445, 0x14200370, 0x142003A9, 0x142000ED, 0x1420018C, 0x142001DF, 0x142000B9,
+        0x142000F8, 0x52C0007E, 0x1330002B,
+    },
+    "castamir": {
+        # Shared vanilla humanoid/arena/circle nodes & RO borrowed refs (kept unlocked for future #12+ bosses)
+        0x70E00000, 0x14200195, 0x142002C9, 0x142004AF, 0x142004E7, 0x7F200014, 0x4A200031,
+        0x14200115, 0x142003D8, 0x14200451, 0x14200293, 0x1420005D, 0x14200382,
+        0x14200445, 0x14200370, 0x142003A9, 0x142000ED, 0x1420018C, 0x142001DF, 0x142000B9,
+        0x142000F8, 0x08902875, 0x08902981, 0x089037C5, 0x0BA00195,
+    },
 }
 
 # Verified v48 exclusive orphan registry (prevents cross-boss collisions like v47 0x57100005!)
@@ -123,6 +231,28 @@ DEFAULT_ORPHAN_REGISTRY: dict[str, str] = {
     "0x54d0006f": "helm",
     "0x9960005b": "helm", "0x20e00083": "helm",
     "0x6d200181": "helm", "0x6d2001fd": "helm",
+    # Annatar / Sauron Fair Form (v88/v89) exclusive orphans
+    "0x23100010": "annatar", "0x59000051": "annatar", "0x4f30001c": "annatar",
+    "0x99600063": "annatar", "0x20e0008d": "annatar",
+    "0xa6e00008": "annatar", "0xa0d00227": "annatar", "0x849001f7": "annatar", "0x8eb00a7d": "annatar",
+    "0xa0d00228": "annatar", "0x84900678": "annatar", "0x8eb00c57": "annatar",
+    "0x08900884": "annatar", "0x08900e95": "annatar", "0x089015bd": "annatar", "0x08901e05": "annatar", "0x08901fea": "annatar",
+    "0x58f00950": "annatar", "0x58f0095f": "annatar", "0x58f009ce": "annatar", "0x58f009cf": "annatar", "0x58f00a1a": "annatar",
+    "0x0ba006c7": "annatar", "0x278001d8": "annatar", "0x30600025": "annatar", "0x84900690": "annatar",
+    "0xa0d00229": "annatar", "0xa0d0022a": "annatar",
+    # General Castamir (#11, v109-v112) exclusive orphans
+    "0x21f00106": "castamir", "0x48d00058": "castamir", "0x87a002ec": "castamir", "0x0e500039": "castamir",
+    "0x3260000a": "castamir", "0x3260000d": "castamir", "0x3260000e": "castamir",
+    "0x52c000e9": "castamir", "0x142003ea": "castamir", "0x52c000eb": "castamir", "0x142003ec": "castamir",
+    "0x52c000ed": "castamir", "0x142003f2": "castamir", "0x52c000ee": "castamir", "0x142003fa": "castamir",
+    "0x58f00f73": "castamir", "0x58f00fc7": "castamir", "0x58f00fe9": "castamir",
+    "0x52c000fa": "castamir", "0x142003fd": "castamir",
+    "0x8eb00155": "castamir", "0x27800491": "castamir", "0x30600039": "castamir",
+    "0x84900695": "castamir", "0xa0d020bb": "castamir", "0xa0d020bc": "castamir",
+    "0x8eb00e1c": "castamir", "0x84900696": "castamir", "0xa0d020bd": "castamir", "0xa6e00018": "castamir",
+    "0x6d2000c3": "castamir", "0x6d2003bf": "castamir", "0x99600082": "castamir", "0x20e000be": "castamir",
+    "0x58f01060": "castamir", "0x58f01116": "castamir", "0x58f0117c": "castamir",
+    "0x58f0118e": "castamir", "0x58f011fb": "castamir", "0x58f011fc": "castamir",
 }
 
 # Broad closure categories covering combat, AOE, CTL, AI/perception/alertness/threat, circle, audio/dialog
@@ -257,7 +387,8 @@ def compute_all_boss_closures(db_bytes: bytes) -> dict[str, dict[str, Any]]:
 
     results: dict[str, dict[str, Any]] = {}
     for boss, seeds in BOSS_SEEDS.items():
-        valid_seeds = [s for s in seeds if s in ref_rec_obj]
+        excl = BOSS_EXCLUDE_REFS.get(boss, set())
+        valid_seeds = [s for s in seeds if s in ref_rec_obj and s not in excl]
         visited = set(valid_seeds)
         q = deque(valid_seeds)
         while q:
@@ -266,7 +397,7 @@ def compute_all_boss_closures(db_bytes: bytes) -> dict[str, dict[str, Any]]:
             if cname in LEAF_CATS:
                 continue
             for w in ref_words.get(cur, ()):
-                if w not in visited and w in ref_rec_obj:
+                if w not in visited and w not in excl and w in ref_rec_obj:
                     visited.add(w)
                     q.append(w)
         rec_hashes = {f"0x{r:08x}": get_rec_hash(r) for r in sorted(visited)}

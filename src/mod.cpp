@@ -15,12 +15,6 @@
 #include <thread>
 #include <vector>
 
-namespace Mod
-{
-    void RunMainThreadPeriodicTasks(std::uintptr_t playerHint = 0, const char* callerTag = "?");
-}
-
-
 #ifndef SOW_RELEASE_QUIET
 #define SOW_RELEASE_QUIET 1
 #endif
@@ -29,6 +23,11 @@ namespace Mod
 #else
 #define CF_LOG_VERBOSE(...) ModLoader::LogAPI::GetSingleton()->Log(__VA_ARGS__)
 #endif
+
+namespace Mod
+{
+    void RunMainThreadPeriodicTasks(std::uintptr_t playerHint = 0, const char* callerTag = "?");
+}
 
 namespace
 {
@@ -137,6 +136,7 @@ namespace
         constexpr Address GetRecordByName         = 0x06E5F8C; // void*(__fastcall*)(const char* name)
         constexpr Address SpawnCharacterFromFM    = 0x01045EC; // void*(__fastcall*)(void* spawnOwner, void* aiTemplate, void* fmArg, void* posRot, void* arg5)
         constexpr Address ShouldDamageByAlignment = 0x02EFE3C; // bool(__fastcall*)(void* victimCombatComp, void* attackerCharEntity, void* arg3, void* attackData)
+        constexpr Address ApplyDamageInternal     = 0x02E4BE8; // void(__fastcall*)(void* victimCombatComp, void* dmgInfo) [chained if E9 already present]
         constexpr Address GetCombatAlignment      = 0x0190E80; // void*(__fastcall*)(void* combatComp)
         constexpr Address EndActiveAttack         = 0x02EA790; // void(__fastcall*)(void* combatObj, void* nextAtk)
         constexpr Address NpcTeleportDirect       = 0x07BA55C; // CPlayer::Teleport (do NOT call on AI)
@@ -156,6 +156,9 @@ namespace
         constexpr Address SetMountCore            = 0x00F5E4C; // bool(__fastcall*)(void* thisObj, void* seat, void* rider, void* mount)
         constexpr Address GetMountAITemplate      = 0x04FC35C; // void*(__fastcall*)(void* fm) - scans fm+0x198..0x1A0 resolved traits
         constexpr Address SpawnMountForRider      = 0x1AA2414; // void*(__fastcall*)(void* riderEntity, void* mountAiTemplateRec)
+        constexpr Address LookupLocalizedString   = 0x0471EF4; // const wchar_t*(__fastcall*)(uint32_t strHash)
+        constexpr Address GlobalLocMgrPtr         = 0x2702000; // *(base + 0x2702000) -> LocMgr* (vtable+0x48 = GetStr)
+        constexpr Address LocFallbackEmptyW       = 0x1F68570; // L"[ERROR: StringDatabase..." fallback when LocMgr==null
     }
 
     // Verified FactionMember (0x528 bytes) offsets
@@ -176,6 +179,7 @@ namespace
         constexpr Address SMCStorage        = 0x2D8;
         constexpr Address MockMember        = 0x2E0;
         constexpr Address RoleRecord        = 0x318;
+        constexpr Address PrevRoleRecord    = 0x320;
         constexpr Address TribeRecord       = 0x328;
         constexpr Address RarityRecord      = 0x390;
         constexpr Address NameText          = 0x498;
@@ -190,6 +194,12 @@ namespace
     constexpr std::uint32_t kHashAppNameNazgulSisters = 0x73A403ABu; // native_hash("DLC3_NazgulSister_Name")
     constexpr std::uint32_t kHashAppNameSuladan       = 0xCC7E079Cu; // native_hash("App_Name_Suladan") [verified in Patch_01_LC]
     constexpr std::uint32_t kHashAppNameHammerhand    = 0x64677AA4u; // 'Helm Mao-de-martelo' / 'Helm Hammerhand' [verified in Patch_01_LC:string.strdb]
+    constexpr std::uint32_t kHashAppNameSauron        = 0xA67AEDF8u; // native_hash("App_Name_Sauron") -> 'Sauron' [verified in Patch_02:ptbr/string.strdb]
+    constexpr std::uint32_t kHashAppNameSauronWarForm = 0x757C6B46u; // native_hash("App_Name_Sauron_WarForm") -> C++ override (PT-BR/EN)
+    constexpr std::uint32_t kHashAppNameAnnatar       = 0xF71CBDE8u; // 'Sauron (Fair Form)' / 'Sauron (Forma Bela)' -> C++ override 'Annatar, o Senhor dos Presentes' / 'Annatar, Lord of Gifts'
+    constexpr std::uint32_t kHashAppNameBaranor       = 0x5EFE054Fu; // 'Baranor' [verified in hotchunk.arch06:database/string/{ptbr,enus}/string.strdb]
+    constexpr std::uint32_t kHashAppNameIdril         = 0x5D06A9DDu; // 'Segunda Capita Idril' [verified in ptbr string.strdb]
+    constexpr std::uint32_t kHashAppNameCastamir      = 0x91F31B19u; // native_hash("GP_Castimir") -> 'General Castamir' [verified real hash in ptbr string.strdb!]
 
     std::atomic<Address> g_gameBase{};
     std::atomic<Address> g_gameImageEnd{};
@@ -203,9 +213,11 @@ namespace
     std::vector<CatalogItem> g_modelHeads;
     std::vector<CatalogItem> g_items;
     std::vector<CatalogItem> g_weaponData;
+    std::vector<CatalogItem> g_armorData;
     std::vector<CatalogItem> g_dynBundles;
     std::vector<CatalogItem> g_combatTrees;
     std::vector<CatalogItem> g_combatCharTypes;
+    std::vector<CatalogItem> g_aiCharTypes;
     std::vector<CatalogItem> g_alignments;
     std::vector<CatalogItem> g_personalities;
     std::vector<CatalogItem> g_roles;
@@ -228,6 +240,11 @@ namespace
         bool sistersReady{};
         bool suladanReady{};
         bool helmReady{};
+        bool sauronWarReady{};
+        bool annatarReady{};
+        bool baranorReady{};
+        bool idrilReady{};
+        bool castamirReady{};
         Address charBalrog{};
         Address bundleBalrog{};
         Address treeBalrog{};
@@ -282,6 +299,8 @@ namespace
         Address itemIAmNazgulGeneric{};
         Address pickerTwinMount{};
         Address charTypeNazgul{};
+        Address charTypeBaranor{};      // Combat.CharacterType:Gondorian [0x5BF000B4] (real ent+0x2B20 type!)
+        Address aiCharTypeBaranor{};    // AI.CharacterTypes:Family_Hallas [0x40200017] (model metadata)
         Address aiTplTwin2{};
 
         Address charSuladan{};
@@ -301,8 +320,58 @@ namespace
         Address dynBundleHelmHammer{};
         Address itemHelmHammer{};
         Address itemIAmHelm{};        // kept only to purge if lingering in FM+0x50 passive vector
+
+        Address charSauronWar{};
+        Address bundleSauronWar{};
+        Address treeSauronWar{};
+        Address persSauronWar{};
+        Address roleSauronWar{};      // v0.11.1-dev: dedicated orphan Role_Banished [0x87A000EA] -> SRN_Combat_Idle UI anim
+        Address equipSauronMace{};
+        Address dynBundleSauronMace{};
+        Address itemSauronMace{};
+        Address itemIAmSauronWar{};   // CRITICAL: DO NOT purge! Kept in InventorySetup [0x48D0004D] for spawn-time playbook loading (0xA85000D6 stripped from melee attacks in v80)
+
+        Address charAnnatar{};        // Sauron_FairForm [0x851000EF]
+        Address bundleAnnatar{};      // Server.NPCBundle:Sauron_FairForm [0x11700075]
+        Address treeAnnatar{};        // Combat.Tree:AI_Sauron_FairForm [0x21F00077]
+        Address persAnnatar{};
+        Address roleAnnatar{};        // v85 exclusive Faction.Role [0x87A0023A] -> SRN_Combat_Idle UI anim
+        Address itemAnnatarSword{};   // Sauron_1HS_ElvenSwordT3 [0x6E4003D5] (embedded in sauron_fairform.bndl)
+        Address itemAnnatarHair{};    // Sauron_FairForm_Hair [0x6E400750] (embedded in sauron_fairform.bndl)
+        Address equipAnnatarSword{};  // Inventory.EquippedItemData:Sauron_1HS_ElvenSwordT3 [0xA290012B] (p0/s* +0x40/+0x48)
+        Address armorAnnatarHair{};   // Inventory.ArmorData:AD_Sauron_FairForm_Hair [0x62200061] (p*/s9 +0x40/+0x48)
+        Address itemIAmAnnatar{};     // CRITICAL: DO NOT purge! I_Am_Nazgul_Sauron_Fair [0x6E400896]
+        Address charBaranor{};        // Gondorian_Baranor [0x851000A5] (95-bone human NPC, Stage 1)
+        Address bundleBaranor{};      // Server.NPCBundle:Baranor [0x1170003A]
+        Address treeBaranor{};        // Cloned Combat.Tree [0x21F000DF] (_Base_AI_Gondorian_Named)
+        Address persBaranor{};
+        Address roleBaranor{};        // Dedicated 0-xref Faction.Role [0x87A00333] (Role_Unkillable_Merc -> _Role_EmptyString)
+        Address itemBaranorSword{};   // Gondorian_1HS_CaptainSword [0x6E4011DB]
+        std::array<Address, 16> baranorExtraItems{};
+        std::size_t baranorExtraItemCount = 0;
+        Address charIdril{};          // Gondorian_Idril [0x851000AA] (90-bone idril_base.skel)
+        Address bundleIdril{};        // Server.NPCBundle:Idril [0x11700038]
+        Address treeIdril{};          // Combat.Tree:AI_Gondorian_Idril [0x21F00026]
+        Address persIdril{};
+        Address roleIdril{};          // Dedicated 0-xref Faction.Role [0x87A0027A]
+        Address itemIdrilSword{};     // Gondorian_1HS_Longsword [0xA2900328]
+        Address itemIdrilHair{};      // Idril_Hair [0x6E40080D]
+        Address itemIdrilInfBleed{};  // Item_InfiniteBleedOut [0x6E401417] (purged)
+        std::array<Address, 16> idrilExtraItems{};
+        std::size_t idrilExtraItemCount = 0;
+        Address charCastamir{};       // Gondorian_Castamir [0x85100016] (95-bone castamir.embb)
+        Address bundleCastamir{};     // Server.NPCBundle:Castamir [0x11700040]
+        Address treeCastamir{};       // Combat.Tree:AI_Gondorian_Castamir [0x21F00106]
+        Address persCastamir{};
+        Address roleCastamir{};       // Dedicated 0-xref Faction.Role [0x87A002EC]
+        Address itemCastamirSword{};  // Gondorian_1HS_CaptainSword [0x6E4011DB]
+        Address itemCastamirInfBleed{}; // Item_InfiniteBleedOut [0x6E401417] (purged)
+        std::array<Address, 16> castamirExtraItems{};
+        std::size_t castamirExtraItemCount = 0;
+        Address tribeGondor{};        // Optional tribe record (fallback: tribeSauron / keep native)
         Address charTypeFellBeast{};
         Address charTypeBalrog{};
+        Address alignPlayer{};
         Address alignPlayerFollowerBeast{};
         Address alignBuddyFollowerBeast{};
         Address alignDuelistA{};
@@ -314,8 +383,8 @@ namespace
         Address alignEnemyAll{};
         Address alignFellBeast{};
         Address alignDamageWildBeasts{};
-        std::array<Address, 10> bossVoiceKeys{}; // 0..5 primary, 6..9 extra dx_*
-        std::array<std::int8_t, 10> bossVoiceKeyOwner{}; // 0..5=bossIdx, 6=anyNazgul
+        std::array<Address, 15> bossVoiceKeys{}; // 0..5 primary, 6..9 extra dx_*, 10=SauronWar, 11=Annatar, 12=Baranor, 13=Idril, 14=Castamir
+        std::array<std::int8_t, 15> bossVoiceKeyOwner{}; // 0..10=bossIdx, 99=anyNazgul
         Address keyCharAttack{};
         Address keyCharAlert{};
         Address keyCbtBehav{};
@@ -358,6 +427,7 @@ namespace
     WeaponDynLoaderState g_sickleChainDyn{ "Nazgul_Misc_SickleChain" };
     WeaponDynLoaderState g_sulSwordDyn{ "Nazgul_1HS_Suladan" };
     WeaponDynLoaderState g_helmHammerDyn{ "Nazgul_1HB_WarHammer" };
+    WeaponDynLoaderState g_sauronMaceDyn{ "Sauron_1HB_FlangedMace" };
 
     struct TrackedBossEntity
     {
@@ -382,7 +452,11 @@ namespace
     std::atomic<int> g_spawnMountDedupLogs{ 0 };
     std::atomic<bool> g_anyBossVoiceMuted{ false };
     std::atomic<bool> g_muteAllBossVoices{ false };
-    std::array<std::atomic<bool>, 6> g_bossVoiceMuted{};
+    std::atomic<int> g_mutedBossVoiceCount{ 0 };
+    std::atomic<bool> g_idrilVoxResetPending{ false };
+    std::atomic<bool> g_castamirVoxResetPending{ false };
+    std::array<std::atomic<bool>, 11> g_bossVoiceMuted{};
+    std::atomic<void*> g_audioHookSys{ nullptr }; // Option B scalable: cached from Hooked_DispatchAudioKey (0 new hooks!)
     std::array<std::atomic<Address>, 64> g_fastBossSrcEnts{};
     std::array<std::atomic<std::uint32_t>, 64> g_fastBossSrcIds{};
     std::array<std::atomic<std::int8_t>, 64> g_fastBossSrcTypes{};
@@ -394,7 +468,7 @@ namespace
     std::atomic<int> g_voDlgObsLogs{ 0 };
     std::atomic<std::uint32_t> g_voMuteBlockedCount{ 0 };
     std::vector<Address> g_voiceKeyCache{}; // sorted AudioHook.Key pointers matching voice/dialogue prefixes
-    std::vector<std::pair<Address, std::int8_t>> g_bossDlgEvents{}; // sorted (Dialog.Event*, bossIdx 0..5)
+    std::vector<std::pair<Address, std::int8_t>> g_bossDlgEvents{}; // sorted (Dialog.Event*, bossIdx 0..6)
     // v0.10.5: Witch-king Showdown Pilot (Campaign only, swaps ONLY dx_Sh03_060b_010_WitchKing [0x8EB0118D]
     //          to 1 of 9 curated PT-BR lines via Shuffle Bag; ZERO enemy hijacking, respects F8 Mute normally).
     Address g_dlgWkShowdownTrigger = 0; // dx_Sh03_060b_010_WitchKing (0x8EB0118D)
@@ -455,6 +529,40 @@ namespace
     std::atomic<int> g_balrogShowdownLastIdx{ -1 };
     std::mutex g_balrogShowdownBagMutex;
     std::atomic<std::uint32_t> g_balrogShowdownRngState{ 0x7F4A7C15u };
+    // v0.11.4-dev: Sauron (War Form) Showdown (Campaign only, swaps ONLY dx_Fi01_220a_030_Sauron [0x8EB002DA]
+    //              to 1 of 12 curated PT-BR lines via dedicated Shuffle Bag; respects F8 Mute normally, owner=6).
+    Address g_dlgSauronShowdownTrigger = 0; // dx_Fi01_220a_030_Sauron (0x8EB002DA)
+    std::array<Address, 12> g_sauronShowdownDlgPool{};
+    std::array<int, 12> g_sauronShowdownBag{};
+    std::size_t g_sauronShowdownBagPos = 0;
+    std::size_t g_sauronShowdownDlgCount = 0;
+    std::atomic<int> g_sauronShowdownLastIdx{ -1 };
+    std::mutex g_sauronShowdownBagMutex;
+    std::atomic<std::uint32_t> g_sauronShowdownRngState{ 0x517CC1B7u };
+    // v0.12.2-dev: Annatar (Fair Form) Showdown (Campaign only, swaps ONLY dx_Fi01_220a_010_Sauron [0x8EB0360D]
+    //              to 1 of 12 curated PT-BR lines via dedicated Shuffle Bag; respects F8 Mute normally, owner=7).
+    Address g_dlgAnnatarShowdownTrigger = 0; // dx_Fi01_220a_010_Sauron (0x8EB0360D)
+    std::array<Address, 12> g_annatarShowdownDlgPool{};
+    std::array<int, 12> g_annatarShowdownBag{};
+    std::size_t g_annatarShowdownBagPos = 0;
+    std::size_t g_annatarShowdownDlgCount = 0;
+    std::atomic<int> g_annatarShowdownLastIdx{ -1 };
+    std::mutex g_annatarShowdownBagMutex;
+    std::atomic<std::uint32_t> g_annatarShowdownRngState{ 0x243F6A88u };
+    Address g_dlgBaranorShowdownTrigger = 0; // dx_pr_sh_NPCSavior_Baranor (0x8EB01F02, BKHD+RIFF in presentations_ptbr.arch06)
+    std::array<Address, 1> g_baranorShowdownDlgPool{};
+    std::array<int, 1> g_baranorShowdownBag{};
+    std::size_t g_baranorShowdownBagPos = 0;
+    std::size_t g_baranorShowdownDlgCount = 0;
+    std::atomic<int> g_baranorShowdownLastIdx{ -1 };
+    std::atomic<ULONGLONG> g_lastBaranorShowdownMs{ 0 };
+    std::mutex g_baranorShowdownBagMutex;
+    std::atomic<std::uint32_t> g_baranorShowdownRngState{ 0x6A09E667u };
+    Address g_dlgIdrilShowdownTrigger = 0; // dx_pr_sh_NPCSavior_Idril (0x8EB0000D, 8 atoms)
+    std::atomic<ULONGLONG> g_lastIdrilShowdownMs{ 0 };
+    Address g_dlgCastamirShowdownTrigger = 0; // 0x8EB00155 (silent clean trigger)
+    std::atomic<ULONGLONG> g_lastCastamirShowdownMs{ 0 };
+    std::atomic<bool> g_castamirPitIntroOneShotPending{ false };
     std::atomic<bool> g_siegeTickActive{ false };
     std::atomic<bool> g_thronePausedActive{ false };
     std::array<std::atomic<Address>, 64> g_fastBossEntMap{};
@@ -504,11 +612,29 @@ namespace
             return true;
         if (g_tgRecords.charHelm && charRec == g_tgRecords.charHelm)
             return true;
+        if (g_tgRecords.charSauronWar && charRec == g_tgRecords.charSauronWar)
+            return true;
+        if (g_tgRecords.charAnnatar && charRec == g_tgRecords.charAnnatar)
+            return true;
+        if (g_tgRecords.charBaranor && charRec == g_tgRecords.charBaranor)
+            return true;
+        if (g_tgRecords.charIdril && charRec == g_tgRecords.charIdril)
+            return true;
+        if (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir)
+            return true;
         return false;
     }
 
     bool IsAutoTeleportEligibleBoss(Address charRec)
     {
+        if (!charRec)
+            return false;
+        if (g_tgRecords.charBalrog && charRec == g_tgRecords.charBalrog)
+            return Settings::leashBalrog;
+        if ((g_tgRecords.charBaranor && charRec == g_tgRecords.charBaranor) ||
+            (g_tgRecords.charIdril && charRec == g_tgRecords.charIdril) ||
+            (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir))
+            return Settings::leashHumans;
         return IsLeashableNazgulRecord(charRec);
     }
 
@@ -522,6 +648,11 @@ namespace
             (g_tgRecords.charTwin2 && charRec == g_tgRecords.charTwin2)) return 3;
         if (g_tgRecords.charSuladan && charRec == g_tgRecords.charSuladan) return 4;
         if (g_tgRecords.charHelm && charRec == g_tgRecords.charHelm) return 5;
+        if (g_tgRecords.charSauronWar && charRec == g_tgRecords.charSauronWar) return 6;
+        if (g_tgRecords.charAnnatar && charRec == g_tgRecords.charAnnatar) return 7;
+        if (g_tgRecords.charBaranor && charRec == g_tgRecords.charBaranor) return 8;
+        if (g_tgRecords.charIdril && charRec == g_tgRecords.charIdril) return 9;
+        if (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir) return 10;
         return -1;
     }
 
@@ -823,6 +954,7 @@ namespace
     using QueueFmSpawnExecuteFn = void*(__fastcall*)(void* req);
     using SpawnCharacterFromFmFn = void*(__fastcall*)(void* spawnOwner, void* aiTemplate, void* fmArg, void* posRot, void* arg5);
     using ShouldDamageByAlignmentFn = bool(__fastcall*)(void* victimCombatComp, void* attackerCharEntity, void* arg3, void* attackData);
+    using ApplyDamageInternalFn = void(__fastcall*)(void* victimCombatComp, void* dmgInfo);
     using PlayerUpdateFn = void(__fastcall*)(void* player, void* updateCtx);
     using PlayerCombatTickFn = void(__fastcall*)(void* playerCombatComp);
     using SetMountCoreFn = bool(__fastcall*)(void* thisObj, void* seat, void* rider, void* mount);
@@ -841,6 +973,7 @@ namespace
     InlineHook g_queueFmSpawnExecHook{};
     InlineHook g_spawnCharFmHook{};
     InlineHook g_shouldDmgAlignHook{};
+    InlineHook g_applyDamageHook{};
     InlineHook g_playerUpdateHook{};
     InlineHook g_playerCombatTickHook{};
     InlineHook g_setMountCoreHook{};
@@ -851,6 +984,9 @@ namespace
     InlineHook g_dispatchAudioKeyLuaHook{};
     InlineHook g_evalDialogEventHook{};
     InlineHook g_isDialogSuppressedHook{};
+    InlineHook g_lookupLocStrHook{};
+    std::atomic<std::int8_t> g_locIsPtBr{ -1 }; // -1=probe, 0=EN, 1=PT-BR
+    std::atomic<int> g_summonDiagLogs{ 0 };
     IsBundleLoadedFn g_origIsBundleLoaded = nullptr;
     SpawnGateFn g_origSpawnGate = nullptr;
     SpawnGateInnerFn g_origSpawnGateInner = nullptr;
@@ -860,6 +996,7 @@ namespace
     QueueFmSpawnExecuteFn g_origQueueFmSpawnExecute = nullptr;
     SpawnCharacterFromFmFn g_origSpawnCharacterFromFM = nullptr;
     ShouldDamageByAlignmentFn g_origShouldDamageByAlignment = nullptr;
+    ApplyDamageInternalFn g_origApplyDamageInternal = nullptr;
     PlayerUpdateFn g_origPlayerUpdate = nullptr;
     PlayerCombatTickFn g_origPlayerCombatTick = nullptr;
     SetMountCoreFn g_origSetMountCore = nullptr;
@@ -1313,6 +1450,72 @@ namespace
         return true;
     }
 
+    bool InstallInlineHookChainSafe(
+        Address targetRva,
+        void* detourFn,
+        std::size_t directStolenLen,
+        const std::uint8_t* expectedPrefix,
+        std::size_t expectedLen,
+        InlineHook& hook,
+        Address& outTrampoline,
+        bool& outChained)
+    {
+        outChained = false;
+        if (hook.installed)
+            return true;
+        const Address base = g_gameBase.load();
+        if (!base)
+            return false;
+        const Address target = base + targetRva;
+        if (!IsReadable(target, 5))
+            return false;
+
+        const std::uint8_t* bytes = reinterpret_cast<const std::uint8_t*>(target);
+        if (bytes[0] == 0xE9)
+        {
+            std::int32_t origRel = 0;
+            std::memcpy(&origRel, bytes + 1, sizeof(origRel));
+            const Address origDest = target + 5 + static_cast<std::int64_t>(origRel);
+            const Address block = AllocateNear(target, 0x1000);
+            if (!block)
+                return false;
+
+            std::memcpy(hook.original, bytes, 5);
+            std::uint8_t* relay = reinterpret_cast<std::uint8_t*>(block + 0x100);
+            relay[0] = 0xFF;
+            relay[1] = 0x25;
+            std::memset(relay + 2, 0, 4);
+            const Address detourAddr = reinterpret_cast<Address>(detourFn);
+            std::memcpy(relay + 6, &detourAddr, sizeof(detourAddr));
+
+            std::uint8_t patch[5]{};
+            patch[0] = 0xE9;
+            const std::int32_t newRel = static_cast<std::int32_t>(reinterpret_cast<Address>(relay) - (target + 5));
+            std::memcpy(patch + 1, &newRel, sizeof(newRel));
+
+            DWORD oldProt = 0;
+            if (!VirtualProtect(reinterpret_cast<void*>(target), 5, PAGE_EXECUTE_READWRITE, &oldProt))
+            {
+                VirtualFree(reinterpret_cast<void*>(block), 0, MEM_RELEASE);
+                return false;
+            }
+            std::memcpy(reinterpret_cast<void*>(target), patch, 5);
+            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(target), 5);
+            DWORD ignored = 0;
+            VirtualProtect(reinterpret_cast<void*>(target), 5, oldProt, &ignored);
+
+            hook.target = target;
+            hook.block = block;
+            hook.patchLen = 5;
+            hook.installed = true;
+            outTrampoline = origDest;
+            outChained = true;
+            return true;
+        }
+
+        return InstallInlineHook(targetRva, detourFn, directStolenLen, expectedPrefix, expectedLen, hook, outTrampoline);
+    }
+
     void RestoreInlineHook(InlineHook& hook)
     {
         if (!hook.installed)
@@ -1509,6 +1712,11 @@ namespace
         return IsWeaponDynamicLoaded(g_helmHammerDyn);
     }
 
+    bool IsSauronMaceDynamicLoaded()
+    {
+        return IsWeaponDynamicLoaded(g_sauronMaceDyn);
+    }
+
     void EnsureSingleWeaponDynamicBundle(WeaponDynLoaderState& st, const char* sourceTag, ULONGLONG cooldownMs)
     {
         if (!g_runtimeHooksReady.load(std::memory_order_acquire))
@@ -1620,18 +1828,20 @@ namespace
         EnsureSingleWeaponDynamicBundle(g_sickleChainDyn, sourceTag, cooldownMs);
         EnsureSingleWeaponDynamicBundle(g_sulSwordDyn, sourceTag, cooldownMs);
         EnsureSingleWeaponDynamicBundle(g_helmHammerDyn, sourceTag, cooldownMs);
+        EnsureSingleWeaponDynamicBundle(g_sauronMaceDyn, sourceTag, cooldownMs);
         if (g_whipDyn.started.load(std::memory_order_acquire) &&
             g_wkMaceDyn.started.load(std::memory_order_acquire) &&
             g_isSwordDyn.started.load(std::memory_order_acquire) &&
             g_sickleChainDyn.started.load(std::memory_order_acquire) &&
             g_sulSwordDyn.started.load(std::memory_order_acquire) &&
-            g_helmHammerDyn.started.load(std::memory_order_acquire))
+            g_helmHammerDyn.started.load(std::memory_order_acquire) &&
+            g_sauronMaceDyn.started.load(std::memory_order_acquire))
         {
             g_weaponsPreloadDone.store(true, std::memory_order_release);
         }
     }
 
-    std::string SummarizeFMInventory(Address fm, bool& hasMeleeWhip, bool& hasWkMace, bool& hasAnySlot, int* outSlotCount = nullptr, bool* outHasIsSword = nullptr, bool* outHasSickle = nullptr, bool* outHasSulSword = nullptr, bool* outHasHelmHammer = nullptr)
+    std::string SummarizeFMInventory(Address fm, bool& hasMeleeWhip, bool& hasWkMace, bool& hasAnySlot, int* outSlotCount = nullptr, bool* outHasIsSword = nullptr, bool* outHasSickle = nullptr, bool* outHasSulSword = nullptr, bool* outHasHelmHammer = nullptr, bool* outHasSauronMace = nullptr)
     {
         hasMeleeWhip = false;
         hasWkMace = false;
@@ -1644,6 +1854,8 @@ namespace
             *outHasSulSword = false;
         if (outHasHelmHammer)
             *outHasHelmHammer = false;
+        if (outHasSauronMace)
+            *outHasSauronMace = false;
         int count = 0;
         if (outSlotCount)
             *outSlotCount = 0;
@@ -1671,6 +1883,7 @@ namespace
             const bool isSickle = (g_tgRecords.equipSickleChain && (eqData40 == g_tgRecords.equipSickleChain || eqData48 == g_tgRecords.equipSickleChain));
             const bool isSulSw = (g_tgRecords.equipSulSword && (eqData40 == g_tgRecords.equipSulSword || eqData48 == g_tgRecords.equipSulSword));
             const bool isHelmHm = (g_tgRecords.equipHelmHammer && (eqData40 == g_tgRecords.equipHelmHammer || eqData48 == g_tgRecords.equipHelmHammer));
+            const bool isSauronMace = (g_tgRecords.equipSauronMace && (eqData40 == g_tgRecords.equipSauronMace || eqData48 == g_tgRecords.equipSauronMace));
             if (isWhip)
                 hasMeleeWhip = true;
             if (isMace)
@@ -1683,6 +1896,8 @@ namespace
                 *outHasSulSword = true;
             if (isHelmHm && outHasHelmHammer)
                 *outHasHelmHammer = true;
+            if (isSauronMace && outHasSauronMace)
+                *outHasSauronMace = true;
             hasAnySlot = true;
             if (!summary.empty())
                 summary += ",";
@@ -1699,6 +1914,8 @@ namespace
                 summary += "(SulSword)";
             else if (isHelmHm)
                 summary += "(HelmHammer)";
+            else if (isSauronMace)
+                summary += "(SauronMace)";
         }
 
         for (std::size_t i = 0; i < 15; ++i)
@@ -1719,6 +1936,7 @@ namespace
             const bool isSickle = (g_tgRecords.equipSickleChain && (eqData40 == g_tgRecords.equipSickleChain || eqItemData == g_tgRecords.equipSickleChain));
             const bool isSulSw = (g_tgRecords.equipSulSword && (eqData40 == g_tgRecords.equipSulSword || eqItemData == g_tgRecords.equipSulSword));
             const bool isHelmHm = (g_tgRecords.equipHelmHammer && (eqData40 == g_tgRecords.equipHelmHammer || eqItemData == g_tgRecords.equipHelmHammer));
+            const bool isSauronMace = (g_tgRecords.equipSauronMace && (eqData40 == g_tgRecords.equipSauronMace || eqItemData == g_tgRecords.equipSauronMace));
             if (isWhip)
                 hasMeleeWhip = true;
             if (isMace)
@@ -1731,7 +1949,9 @@ namespace
                 *outHasSulSword = true;
             if (isHelmHm && outHasHelmHammer)
                 *outHasHelmHammer = true;
-            if (i == 0 || isWhip || isMace || isIsSw || isSickle || isSulSw || isHelmHm)
+            if (isSauronMace && outHasSauronMace)
+                *outHasSauronMace = true;
+            if (i == 0 || isWhip || isMace || isIsSw || isSickle || isSulSw || isHelmHm || isSauronMace)
                 hasAnySlot = true;
             if (!summary.empty())
                 summary += ",";
@@ -1748,6 +1968,8 @@ namespace
                 summary += "(SulSword)";
             else if (isHelmHm)
                 summary += "(HelmHammer)";
+            else if (isSauronMace)
+                summary += "(SauronMace)";
         }
         if (outSlotCount)
             *outSlotCount = count;
@@ -1991,6 +2213,156 @@ namespace
         return !hasHelmHammer;
     }
 
+    bool IsSauronWarMissingAnyItem(Address fm, bool& hasBrokenOrLegacy)
+    {
+        hasBrokenOrLegacy = false;
+        if (!fm || !IsReadable(fm, 0x528))
+            return false;
+        bool hasSauronMace = false;
+        const Address inv = fm + FmOffset::Inventory;
+        for (std::size_t i = 0; i < 10 && !hasSauronMace; ++i)
+        {
+            Address itemInst = 0;
+            if (!Read(inv + i * sizeof(Address), itemInst) || !itemInst || !IsReadable(itemInst, 0x110))
+                continue;
+            Address eq40 = 0, eq48 = 0;
+            Read(itemInst + 0x40, eq40);
+            Read(itemInst + 0x48, eq48);
+            if (g_tgRecords.equipSauronMace && (eq40 == g_tgRecords.equipSauronMace || eq48 == g_tgRecords.equipSauronMace))
+                hasSauronMace = true;
+        }
+        for (std::size_t i = 0; i < 15 && !hasSauronMace; ++i)
+        {
+            Address itemInst = 0;
+            if (!Read(inv + 0x50 + i * sizeof(Address), itemInst) || !itemInst || !IsReadable(itemInst, 0x110))
+                continue;
+            Address eq40 = 0, eq48 = 0;
+            Read(itemInst + 0x40, eq40);
+            Read(itemInst + 0x48, eq48);
+            if (g_tgRecords.equipSauronMace && (eq40 == g_tgRecords.equipSauronMace || eq48 == g_tgRecords.equipSauronMace))
+                hasSauronMace = true;
+        }
+        if (g_tgRecords.itemBrokenEvent && HasPassiveItemSafe(inv, g_tgRecords.itemBrokenEvent))
+            hasBrokenOrLegacy = true;
+        // v0.11.3-dev: Do NOT retry I_Am_Nazgul_Sauron_War (0x6E400802) in FactionScan (fnAddItem always returns false);
+        // it stays preserved in InventorySetup [0x48D0004D] for spawn-time playbook loading.
+        return !hasSauronMace;
+    }
+
+    void GetAnnatarEquippedFlags(Address fm, bool& outHasSword, bool& outHasHair)
+    {
+        outHasSword = false;
+        outHasHair = false;
+        if (!fm || !IsReadable(fm, 0x528))
+            return;
+        const Address inv = fm + FmOffset::Inventory;
+        auto checkSlot = [&](Address slotAddr)
+        {
+            Address itemInst = 0;
+            if (!Read(slotAddr, itemInst) || !itemInst || !IsReadable(itemInst, 0x110))
+                return;
+            Address eq40 = 0, eq48 = 0;
+            Read(itemInst + 0x40, eq40);
+            Read(itemInst + 0x48, eq48);
+            if (!outHasSword &&
+                ((g_tgRecords.equipAnnatarSword && (eq40 == g_tgRecords.equipAnnatarSword || eq48 == g_tgRecords.equipAnnatarSword)) ||
+                 (g_tgRecords.itemAnnatarSword && (eq40 == g_tgRecords.itemAnnatarSword || eq48 == g_tgRecords.itemAnnatarSword))))
+            {
+                outHasSword = true;
+            }
+            if (!outHasHair &&
+                ((g_tgRecords.armorAnnatarHair && (eq40 == g_tgRecords.armorAnnatarHair || eq48 == g_tgRecords.armorAnnatarHair)) ||
+                 (g_tgRecords.itemAnnatarHair && (eq40 == g_tgRecords.itemAnnatarHair || eq48 == g_tgRecords.itemAnnatarHair))))
+            {
+                outHasHair = true;
+            }
+        };
+        for (std::size_t i = 0; i < 10 && !(outHasSword && outHasHair); ++i)
+            checkSlot(inv + i * sizeof(Address));
+        for (std::size_t i = 0; i < 15 && !(outHasSword && outHasHair); ++i)
+            checkSlot(inv + 0x50 + i * sizeof(Address));
+        if (!outHasSword && g_tgRecords.itemAnnatarSword && HasPassiveItemSafe(inv, g_tgRecords.itemAnnatarSword))
+            outHasSword = true;
+        if (!outHasHair && g_tgRecords.itemAnnatarHair && HasPassiveItemSafe(inv, g_tgRecords.itemAnnatarHair))
+            outHasHair = true;
+    }
+
+    bool IsAnnatarMissingAnyItem(Address fm, bool& hasBrokenOrLegacy)
+    {
+        hasBrokenOrLegacy = false;
+        if (!fm || !IsReadable(fm, 0x528))
+            return false;
+        const Address inv = fm + FmOffset::Inventory;
+        if (g_tgRecords.itemBrokenEvent && HasPassiveItemSafe(inv, g_tgRecords.itemBrokenEvent))
+            hasBrokenOrLegacy = true;
+        bool hasSword = false, hasHair = false;
+        GetAnnatarEquippedFlags(fm, hasSword, hasHair);
+        return (!hasSword || !hasHair);
+    }
+
+    bool HasBaranorSwordSafe(Address fm)
+    {
+        if (!fm || !g_tgRecords.itemBaranorSword || !IsReadable(fm, 0x528))
+            return false;
+        const Address inv = fm + FmOffset::Inventory;
+        if (HasPassiveItemSafe(inv, g_tgRecords.itemBaranorSword))
+            return true;
+        for (std::size_t i = 0; i < 10; ++i)
+        {
+            Address itemInst = 0;
+            if (!Read(inv + i * sizeof(Address), itemInst) || !itemInst || !IsReadable(itemInst, 0x110))
+                continue;
+            Address eq40 = 0, eq48 = 0;
+            Read(itemInst + 0x40, eq40);
+            Read(itemInst + 0x48, eq48);
+            if (eq40 == g_tgRecords.itemBaranorSword || eq48 == g_tgRecords.itemBaranorSword)
+                return true;
+        }
+        return false;
+    }
+
+    bool HasIdrilSwordSafe(Address fm)
+    {
+        if (!fm || !g_tgRecords.itemIdrilSword || !IsReadable(fm, 0x528))
+            return false;
+        const Address inv = fm + FmOffset::Inventory;
+        if (HasPassiveItemSafe(inv, g_tgRecords.itemIdrilSword))
+            return true;
+        for (std::size_t i = 0; i < 10; ++i)
+        {
+            Address itemInst = 0;
+            if (!Read(inv + i * sizeof(Address), itemInst) || !itemInst || !IsReadable(itemInst, 0x110))
+                continue;
+            Address eq40 = 0, eq48 = 0;
+            Read(itemInst + 0x40, eq40);
+            Read(itemInst + 0x48, eq48);
+            if (eq40 == g_tgRecords.itemIdrilSword || eq48 == g_tgRecords.itemIdrilSword)
+                return true;
+        }
+        return false;
+    }
+
+    bool HasCastamirSwordSafe(Address fm)
+    {
+        if (!fm || !g_tgRecords.itemCastamirSword || !IsReadable(fm, 0x528))
+            return false;
+        const Address inv = fm + FmOffset::Inventory;
+        if (HasPassiveItemSafe(inv, g_tgRecords.itemCastamirSword))
+            return true;
+        for (std::size_t i = 0; i < 10; ++i)
+        {
+            Address itemInst = 0;
+            if (!Read(inv + i * sizeof(Address), itemInst) || !itemInst || !IsReadable(itemInst, 0x110))
+                continue;
+            Address eq40 = 0, eq48 = 0;
+            Read(itemInst + 0x40, eq40);
+            Read(itemInst + 0x48, eq48);
+            if (eq40 == g_tgRecords.itemCastamirSword || eq48 == g_tgRecords.itemCastamirSword)
+                return true;
+        }
+        return false;
+    }
+
     void InspectAndEnsureBossInventory(Address fm, const char* tag, bool ensureWeapon)
     {
         Address charRec = 0;
@@ -2001,14 +2373,159 @@ namespace
                             (g_tgRecords.charTwin2 && charRec == g_tgRecords.charTwin2));
         const bool isSul = (g_tgRecords.charSuladan && charRec == g_tgRecords.charSuladan);
         const bool isHelm = (g_tgRecords.charHelm && charRec == g_tgRecords.charHelm);
+        const bool isSauronWar = (g_tgRecords.charSauronWar && charRec == g_tgRecords.charSauronWar);
+        const bool isAnnatar = (g_tgRecords.charAnnatar && charRec == g_tgRecords.charAnnatar);
+        const bool isBaranor = (g_tgRecords.charBaranor && charRec == g_tgRecords.charBaranor);
+        const bool isIdril = (g_tgRecords.charIdril && charRec == g_tgRecords.charIdril);
+        const bool isCastamir = (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir);
         const Address inv = fm + FmOffset::Inventory;
 
-        bool hasMeleeWhip = false, hasWkMace = false, hasIsSword = false, hasSickle = false, hasSulSword = false, hasHelmHammer = false, hasAnySlot = false;
+        if (isCastamir)
+        {
+            int cPurged = 0;
+            if (g_tgRecords.itemBrokenEvent)
+                cPurged += ErasePassiveInvItem(inv, g_tgRecords.itemBrokenEvent);
+            if (g_tgRecords.itemCastamirInfBleed)
+                cPurged += ErasePassiveInvItem(inv, g_tgRecords.itemCastamirInfBleed);
+            bool hasCSword = HasCastamirSwordSafe(fm);
+            int cExtraAdded = 0, cExtraAlready = 0;
+            auto fnAddItem = ResolveFn<bool(__fastcall*)(void*, void*, void*, std::uint8_t, void*)>(Rva::AddInvItem);
+            Address smc = 0;
+            Read(fm + FmOffset::SMCStorage, smc);
+            if (ensureWeapon && !hasCSword && g_tgRecords.itemCastamirSword && fnAddItem && smc)
+            {
+                fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemCastamirSword), 6, reinterpret_cast<void*>(smc));
+                hasCSword = HasCastamirSwordSafe(fm);
+            }
+            if (fnAddItem && smc && g_tgRecords.castamirExtraItemCount > 0)
+            {
+                for (std::size_t ci = 0; ci < g_tgRecords.castamirExtraItemCount; ++ci)
+                {
+                    const Address reqItem = g_tgRecords.castamirExtraItems[ci];
+                    if (!reqItem)
+                        continue;
+                    if (HasPassiveItemSafe(inv, reqItem))
+                        ++cExtraAlready;
+                    else if (fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(reqItem), 6, reinterpret_cast<void*>(smc)))
+                        ++cExtraAdded;
+                }
+            }
+            CF_LOG_VERBOSE(
+                "Captain Forms: [CASTAMIR-INV] tag=%s fm=0x%llx hasSword=%d smc=%d already=%d purged=%d extraAdded=%d",
+                tag ? tag : "?",
+                static_cast<unsigned long long>(fm),
+                hasCSword ? 1 : 0,
+                smc ? 1 : 0,
+                cExtraAlready,
+                cPurged,
+                cExtraAdded);
+            return;
+        }
+
+        if (isIdril)
+        {
+            int idPurged = 0;
+            if (g_tgRecords.itemBrokenEvent)
+                idPurged += ErasePassiveInvItem(inv, g_tgRecords.itemBrokenEvent);
+            if (g_tgRecords.itemIdrilInfBleed)
+                idPurged += ErasePassiveInvItem(inv, g_tgRecords.itemIdrilInfBleed);
+            bool hasIdSword = HasIdrilSwordSafe(fm);
+            int idExtraAdded = 0, idExtraAlready = 0;
+            auto fnAddItem = ResolveFn<bool(__fastcall*)(void*, void*, void*, std::uint8_t, void*)>(Rva::AddInvItem);
+            Address smc = 0;
+            Read(fm + FmOffset::SMCStorage, smc);
+            if (ensureWeapon && !hasIdSword && g_tgRecords.itemIdrilSword && fnAddItem && smc)
+            {
+                fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemIdrilSword), 6, reinterpret_cast<void*>(smc));
+                hasIdSword = HasIdrilSwordSafe(fm);
+            }
+            if (fnAddItem && smc && g_tgRecords.itemIdrilHair && !HasPassiveItemSafe(inv, g_tgRecords.itemIdrilHair))
+                fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemIdrilHair), 6, reinterpret_cast<void*>(smc));
+            if (fnAddItem && smc && g_tgRecords.idrilExtraItemCount > 0)
+            {
+                for (std::size_t ii = 0; ii < g_tgRecords.idrilExtraItemCount; ++ii)
+                {
+                    const Address reqItem = g_tgRecords.idrilExtraItems[ii];
+                    if (!reqItem)
+                        continue;
+                    if (HasPassiveItemSafe(inv, reqItem))
+                        ++idExtraAlready;
+                    else if (fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(reqItem), 6, reinterpret_cast<void*>(smc)))
+                        ++idExtraAdded;
+                }
+            }
+            CF_LOG_VERBOSE(
+                "Captain Forms: [IDRIL-INV] tag=%s fm=0x%llx hasSword=%d smc=%d already=%d purged=%d extraAdded=%d",
+                tag ? tag : "?",
+                static_cast<unsigned long long>(fm),
+                hasIdSword ? 1 : 0,
+                smc ? 1 : 0,
+                idExtraAlready,
+                idPurged,
+                idExtraAdded);
+            return;
+        }
+
+        if (isBaranor)
+        {
+            int barPurged = 0;
+            if (g_tgRecords.itemBrokenEvent)
+                barPurged += ErasePassiveInvItem(inv, g_tgRecords.itemBrokenEvent);
+            bool hasBarSword = HasBaranorSwordSafe(fm);
+            int barExtraAdded = 0, barExtraAlready = 0;
+            auto fnAddItem = ResolveFn<bool(__fastcall*)(void*, void*, void*, std::uint8_t, void*)>(Rva::AddInvItem);
+            Address smc = 0;
+            Read(fm + FmOffset::SMCStorage, smc);
+            if (ensureWeapon && !hasBarSword && g_tgRecords.itemBaranorSword && fnAddItem && smc)
+            {
+                fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemBaranorSword), 6, reinterpret_cast<void*>(smc));
+                hasBarSword = HasBaranorSwordSafe(fm);
+            }
+            if (fnAddItem && smc && g_tgRecords.baranorExtraItemCount > 0)
+            {
+                for (std::size_t bi = 0; bi < g_tgRecords.baranorExtraItemCount; ++bi)
+                {
+                    const Address reqItem = g_tgRecords.baranorExtraItems[bi];
+                    if (!reqItem)
+                        continue;
+                    if (HasPassiveItemSafe(inv, reqItem))
+                    {
+                        ++barExtraAlready;
+                    }
+                    else if (fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(reqItem), 6, reinterpret_cast<void*>(smc)))
+                    {
+                        ++barExtraAdded;
+                    }
+                }
+            }
+            CF_LOG_VERBOSE(
+                "Captain Forms: [BARANOR-INV] tag=%s fm=0x%llx hasSword=%d smc=%d already=%d purged=%d extraAdded=%d",
+                tag ? tag : "?",
+                static_cast<unsigned long long>(fm),
+                hasBarSword ? 1 : 0,
+                smc ? 1 : 0,
+                barExtraAlready,
+                barPurged,
+                barExtraAdded);
+            return;
+        }
+
+        bool hasMeleeWhip = false, hasWkMace = false, hasIsSword = false, hasSickle = false, hasSulSword = false, hasHelmHammer = false, hasSauronMace = false, hasAnySlot = false;
         int slotCount = 0;
-        std::string beforeInv = SummarizeFMInventory(fm, hasMeleeWhip, hasWkMace, hasAnySlot, &slotCount, &hasIsSword, &hasSickle, &hasSulSword, &hasHelmHammer);
+        std::string beforeInv = SummarizeFMInventory(fm, hasMeleeWhip, hasWkMace, hasAnySlot, &slotCount, &hasIsSword, &hasSickle, &hasSulSword, &hasHelmHammer, &hasSauronMace);
+        bool hasAnnSword = false, hasAnnHair = false;
+        if (isAnnatar)
+            GetAnnatarEquippedFlags(fm, hasAnnSword, hasAnnHair);
 
         int purgedCount = 0;
-        if (isWk)
+        if (isSauronWar || isAnnatar)
+        {
+            // CRITICAL: Never purge I_Am_Nazgul_Sauron_War (0x6E400802) or I_Am_Nazgul_Sauron_Fair (0x6E400896);
+            // kept in InventorySetup for spawn-time playbook loading.
+            if (g_tgRecords.itemBrokenEvent)
+                purgedCount += ErasePassiveInvItem(inv, g_tgRecords.itemBrokenEvent);
+        }
+        else if (isWk)
         {
             // Never allow I_Am_Nazgul_WitchKing (deadlocks VS_Biped_Default vs Orcs) or EventItem_I_Am_Broken on allied WK
             if (g_tgRecords.itemIAmWk)
@@ -2045,7 +2562,7 @@ namespace
                 purgedCount += ErasePassiveInvItem(inv, g_tgRecords.itemBrokenEvent);
         }
 
-        const bool hasTargetWeapon = isHelm ? hasHelmHammer : (isSul ? hasSulSword : (isSis ? hasSickle : (isIs ? hasIsSword : (isWk ? hasWkMace : hasMeleeWhip))));
+        const bool hasTargetWeapon = isAnnatar ? (hasAnnSword && hasAnnHair) : (isSauronWar ? hasSauronMace : (isHelm ? hasHelmHammer : (isSul ? hasSulSword : (isSis ? hasSickle : (isIs ? hasIsSword : (isWk ? hasWkMace : hasMeleeWhip))))));
         const bool needWkExtras = (isWk && (!hasAnySlot || !hasWkMace));
         const bool needIsExtras = (isIs && (!hasAnySlot || !hasIsSword));
         const bool needSisExtras = (isSis && (!hasAnySlot || !hasSickle));
@@ -2060,7 +2577,29 @@ namespace
             Read(fm + FmOffset::SMCStorage, smc);
             if (fnAddItem && smc)
             {
-                if (isHelm)
+                if (isAnnatar)
+                {
+                    if (!hasAnnSword && g_tgRecords.itemAnnatarSword)
+                    {
+                        attemptedAdd = true;
+                        addPrimaryOk = fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemAnnatarSword), 6, reinterpret_cast<void*>(smc));
+                    }
+                    if (!hasAnnHair && g_tgRecords.itemAnnatarHair)
+                    {
+                        attemptedAdd = true;
+                        if (fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemAnnatarHair), 6, reinterpret_cast<void*>(smc)))
+                            addSecondaryOk = true;
+                    }
+                }
+                else if (isSauronWar)
+                {
+                    if (!hasSauronMace && g_tgRecords.itemSauronMace)
+                    {
+                        attemptedAdd = true;
+                        addPrimaryOk = fnAddItem(reinterpret_cast<void*>(inv), reinterpret_cast<void*>(fm), reinterpret_cast<void*>(g_tgRecords.itemSauronMace), 6, reinterpret_cast<void*>(smc));
+                    }
+                }
+                else if (isHelm)
                 {
                     if (!hasHelmHammer && g_tgRecords.itemHelmHammer)
                     {
@@ -2203,10 +2742,10 @@ namespace
 
         if (attemptedAdd || purgedCount > 0)
         {
-            std::string afterInv = SummarizeFMInventory(fm, hasMeleeWhip, hasWkMace, hasAnySlot, nullptr, &hasIsSword, &hasSickle, &hasSulSword, &hasHelmHammer);
+            std::string afterInv = SummarizeFMInventory(fm, hasMeleeWhip, hasWkMace, hasAnySlot, nullptr, &hasIsSword, &hasSickle, &hasSulSword, &hasHelmHammer, &hasSauronMace);
             CF_LOG_VERBOSE(
                 "Captain Forms: FM+0x50[%s:%s] fm=0x%llx inv=[%s]->[%s] add1=%d add2=%d add3=%d purged=%d",
-                isHelm ? "Helm" : (isSul ? "Suladan" : (isSis ? "Sisters" : (isIs ? "Isildur" : (isWk ? "WK" : "Balrog")))),
+                isSauronWar ? "SauronWF" : (isHelm ? "Helm" : (isSul ? "Suladan" : (isSis ? "Sisters" : (isIs ? "Isildur" : (isWk ? "WK" : "Balrog"))))),
                 tag,
                 static_cast<unsigned long long>(fm),
                 beforeInv.c_str(),
@@ -2219,8 +2758,8 @@ namespace
         else if (tag && std::strcmp(tag, "FactionScan") != 0)
         {
             CF_LOG_VERBOSE(
-                "Captain Forms: FM+0x50[%s:%s] fm=0x%llx inv=[%s] (whip=%d wkmace=%d issword=%d sickle=%d sulsword=%d helmhm=%d)",
-                isHelm ? "Helm" : (isSul ? "Suladan" : (isSis ? "Sisters" : (isIs ? "Isildur" : (isWk ? "WK" : "Balrog")))),
+                "Captain Forms: FM+0x50[%s:%s] fm=0x%llx inv=[%s] (whip=%d wkmace=%d issword=%d sickle=%d sulsword=%d helmhm=%d srnmace=%d)",
+                isSauronWar ? "SauronWF" : (isHelm ? "Helm" : (isSul ? "Suladan" : (isSis ? "Sisters" : (isIs ? "Isildur" : (isWk ? "WK" : "Balrog"))))),
                 tag,
                 static_cast<unsigned long long>(fm),
                 beforeInv.c_str(),
@@ -2229,7 +2768,8 @@ namespace
                 hasIsSword ? 1 : 0,
                 hasSickle ? 1 : 0,
                 hasSulSword ? 1 : 0,
-                hasHelmHammer ? 1 : 0);
+                hasHelmHammer ? 1 : 0,
+                hasSauronMace ? 1 : 0);
         }
     }
 
@@ -2240,6 +2780,11 @@ namespace
     std::atomic<bool> g_sistersBundleReady{ false };
     std::atomic<bool> g_suladanBundleReady{ false };
     std::atomic<bool> g_helmBundleReady{ false };
+    std::atomic<bool> g_sauronWarBundleReady{ false };
+    std::atomic<bool> g_annatarBundleReady{ false };
+    std::atomic<bool> g_baranorBundleReady{ false };
+    std::atomic<bool> g_idrilBundleReady{ false };
+    std::atomic<bool> g_castamirBundleReady{ false };
     std::atomic<ULONGLONG> g_lastPreloadPollTick{ 0 };
     std::atomic<bool> g_autoTeleportTickDue{ false };
 
@@ -2397,6 +2942,11 @@ namespace
         g_sistersBundleReady.store(false, std::memory_order_relaxed);
         g_suladanBundleReady.store(false, std::memory_order_relaxed);
         g_helmBundleReady.store(false, std::memory_order_relaxed);
+        g_sauronWarBundleReady.store(false, std::memory_order_relaxed);
+        g_annatarBundleReady.store(false, std::memory_order_relaxed);
+        g_baranorBundleReady.store(false, std::memory_order_relaxed);
+        g_idrilBundleReady.store(false, std::memory_order_relaxed);
+        g_castamirBundleReady.store(false, std::memory_order_relaxed);
         g_preloadAttempts.store(0, std::memory_order_relaxed);
         g_lastPreloadPollTick.store(0, std::memory_order_relaxed);
         g_bundlePreloadDone.store(false, std::memory_order_relaxed);
@@ -2440,6 +2990,7 @@ namespace
         const bool sickleLoadedNow = IsSickleChainDynamicLoaded();
         const bool sulSwordLoadedNow = IsSulSwordDynamicLoaded();
         const bool helmHammerLoadedNow = IsHelmHammerDynamicLoaded();
+        const bool sauronMaceLoadedNow = IsSauronMaceDynamicLoaded();
         if (!whipLoadedNow)
             g_whipDyn.loggedReady.store(false, std::memory_order_relaxed);
         if (!maceLoadedNow)
@@ -2452,6 +3003,8 @@ namespace
             g_sulSwordDyn.loggedReady.store(false, std::memory_order_relaxed);
         if (!helmHammerLoadedNow)
             g_helmHammerDyn.loggedReady.store(false, std::memory_order_relaxed);
+        if (!sauronMaceLoadedNow)
+            g_sauronMaceDyn.loggedReady.store(false, std::memory_order_relaxed);
         if (!whipLoadedNow && !g_whipDyn.loader)
             g_whipDyn.started.store(false, std::memory_order_release);
         if (!maceLoadedNow && !g_wkMaceDyn.loader)
@@ -2464,7 +3017,9 @@ namespace
             g_sulSwordDyn.started.store(false, std::memory_order_release);
         if (!helmHammerLoadedNow && !g_helmHammerDyn.loader)
             g_helmHammerDyn.started.store(false, std::memory_order_release);
-        g_weaponsPreloadDone.store(whipLoadedNow && maceLoadedNow && isSwordLoadedNow && sickleLoadedNow && sulSwordLoadedNow && helmHammerLoadedNow, std::memory_order_release);
+        if (!sauronMaceLoadedNow && !g_sauronMaceDyn.loader)
+            g_sauronMaceDyn.started.store(false, std::memory_order_release);
+        g_weaponsPreloadDone.store(whipLoadedNow && maceLoadedNow && isSwordLoadedNow && sickleLoadedNow && sulSwordLoadedNow && helmHammerLoadedNow && sauronMaceLoadedNow, std::memory_order_release);
 
         g_mapTransitionUntilTick.store(GetTickCount64() + 14000ULL, std::memory_order_release);
         g_forceImmediateSiegeScan.store(true, std::memory_order_release);
@@ -2631,6 +3186,31 @@ namespace
             {
                 RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleHelm, 0, "MapLoadHM");
             }
+            if (g_tgRecords.bundleSauronWar &&
+                !g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleSauronWar)))
+            {
+                RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleSauronWar, 0, "MapLoadSRNWF");
+            }
+            if (g_tgRecords.bundleAnnatar &&
+                !g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleAnnatar)))
+            {
+                RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleAnnatar, 0, "MapLoadANN");
+            }
+            if (g_tgRecords.bundleBaranor &&
+                !g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleBaranor)))
+            {
+                RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleBaranor, 0, "MapLoadBAR");
+            }
+            if (g_tgRecords.bundleIdril &&
+                !g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleIdril)))
+            {
+                RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleIdril, 0, "MapLoadIDR");
+            }
+            if (g_tgRecords.bundleCastamir &&
+                !g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleCastamir)))
+            {
+                RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleCastamir, 0, "MapLoadCAS");
+            }
             if (g_tgRecords.bundleBalrog &&
                 !g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleBalrog)))
             {
@@ -2652,6 +3232,16 @@ namespace
                 g_suladanBundleReady.store(false, std::memory_order_relaxed);
             if (bAddr == g_tgRecords.bundleHelm)
                 g_helmBundleReady.store(false, std::memory_order_relaxed);
+            if (bAddr == g_tgRecords.bundleSauronWar)
+                g_sauronWarBundleReady.store(false, std::memory_order_relaxed);
+            if (bAddr == g_tgRecords.bundleAnnatar)
+                g_annatarBundleReady.store(false, std::memory_order_relaxed);
+            if (bAddr == g_tgRecords.bundleBaranor)
+                g_baranorBundleReady.store(false, std::memory_order_relaxed);
+            if (bAddr == g_tgRecords.bundleIdril)
+                g_idrilBundleReady.store(false, std::memory_order_relaxed);
+            if (bAddr == g_tgRecords.bundleCastamir)
+                g_castamirBundleReady.store(false, std::memory_order_relaxed);
             g_bundlePreloadDone.store(false, std::memory_order_relaxed);
             RequestBundleIfNeeded(bundleMgr, bAddr, 250, "IsBundleLoaded");
             loaded = g_origIsBundleLoaded(bundleMgr, bundleRec);
@@ -2706,6 +3296,41 @@ namespace
                     else
                         RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleHelm, pollIntervalMs, "PreloadHelmTick");
                 }
+                if (g_tgRecords.bundleSauronWar && !g_sauronWarBundleReady.load(std::memory_order_relaxed))
+                {
+                    if (g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleSauronWar)))
+                        g_sauronWarBundleReady.store(true, std::memory_order_relaxed);
+                    else
+                        RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleSauronWar, pollIntervalMs, "PreloadSauronWarTick");
+                }
+                if (g_tgRecords.bundleAnnatar && !g_annatarBundleReady.load(std::memory_order_relaxed))
+                {
+                    if (g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleAnnatar)))
+                        g_annatarBundleReady.store(true, std::memory_order_relaxed);
+                    else
+                        RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleAnnatar, pollIntervalMs, "PreloadAnnatarTick");
+                }
+                if (g_tgRecords.bundleBaranor && !g_baranorBundleReady.load(std::memory_order_relaxed))
+                {
+                    if (g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleBaranor)))
+                        g_baranorBundleReady.store(true, std::memory_order_relaxed);
+                    else
+                        RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleBaranor, pollIntervalMs, "PreloadBaranorTick");
+                }
+                if (g_tgRecords.bundleIdril && !g_idrilBundleReady.load(std::memory_order_relaxed))
+                {
+                    if (g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleIdril)))
+                        g_idrilBundleReady.store(true, std::memory_order_relaxed);
+                    else
+                        RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleIdril, pollIntervalMs, "PreloadIdrilTick");
+                }
+                if (g_tgRecords.bundleCastamir && !g_castamirBundleReady.load(std::memory_order_relaxed))
+                {
+                    if (g_origIsBundleLoaded(bundleMgr, reinterpret_cast<void*>(g_tgRecords.bundleCastamir)))
+                        g_castamirBundleReady.store(true, std::memory_order_relaxed);
+                    else
+                        RequestBundleIfNeeded(bundleMgr, g_tgRecords.bundleCastamir, pollIntervalMs, "PreloadCastamirTick");
+                }
 
                 const int attempts = g_preloadAttempts.fetch_add(1, std::memory_order_relaxed) + 1;
                 const bool balrogDone = (!g_tgRecords.bundleBalrog || g_balrogBundleReady.load(std::memory_order_relaxed));
@@ -2714,12 +3339,17 @@ namespace
                 const bool sisDone = (!g_tgRecords.bundleSisters || g_sistersBundleReady.load(std::memory_order_relaxed));
                 const bool sulDone = (!g_tgRecords.bundleSuladan || g_suladanBundleReady.load(std::memory_order_relaxed));
                 const bool helmDone = (!g_tgRecords.bundleHelm || g_helmBundleReady.load(std::memory_order_relaxed));
-                if (balrogDone && wkDone && isDone && sisDone && sulDone && helmDone)
+                const bool srnDone = (!g_tgRecords.bundleSauronWar || g_sauronWarBundleReady.load(std::memory_order_relaxed));
+                const bool annDone = (!g_tgRecords.bundleAnnatar || g_annatarBundleReady.load(std::memory_order_relaxed));
+                const bool barDone = (!g_tgRecords.bundleBaranor || g_baranorBundleReady.load(std::memory_order_relaxed));
+                const bool idrDone = (!g_tgRecords.bundleIdril || g_idrilBundleReady.load(std::memory_order_relaxed));
+                const bool casDone = (!g_tgRecords.bundleCastamir || g_castamirBundleReady.load(std::memory_order_relaxed));
+                if (balrogDone && wkDone && isDone && sisDone && sulDone && helmDone && srnDone && annDone && barDone && idrDone && casDone)
                 {
                     g_bundlePreloadDone.store(true, std::memory_order_relaxed);
                     CF_LOG_VERBOSE(
-                        "Captain Forms: Preload bundles concluido (balrog=%d, wk=%d, isildur=%d, sisters=%d, suladan=%d, helm=%d, attempts=%d).",
-                        balrogDone ? 1 : 0, wkDone ? 1 : 0, isDone ? 1 : 0, sisDone ? 1 : 0, sulDone ? 1 : 0, helmDone ? 1 : 0, attempts);
+                        "Captain Forms: Preload bundles concluido (balrog=%d, wk=%d, isildur=%d, sisters=%d, suladan=%d, helm=%d, sauronWF=%d, annatar=%d, baranor=%d, idril=%d, castamir=%d, attempts=%d).",
+                        balrogDone ? 1 : 0, wkDone ? 1 : 0, isDone ? 1 : 0, sisDone ? 1 : 0, sulDone ? 1 : 0, helmDone ? 1 : 0, srnDone ? 1 : 0, annDone ? 1 : 0, barDone ? 1 : 0, idrDone ? 1 : 0, casDone ? 1 : 0, attempts);
                 }
             }
         }
@@ -2907,7 +3537,17 @@ namespace
         const int newQueues = t_queueFmSpawnCount - prevQueues;
 
         if ((ok && newQueues > 0) || !FastPtrOk(action) || !g_runtimeHooksReady.load(std::memory_order_relaxed))
+        {
+            if (newQueues > 0 && g_summonDiagLogs.fetch_add(1, std::memory_order_relaxed) < 16)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [SUMMON-DIAG] action=0x%llx ok=%d newQueues=%d (native-queued)",
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(action)),
+                    ok ? 1 : 0,
+                    newQueues);
+            }
             return ok;
+        }
 
         const Address arg40 = *reinterpret_cast<const Address*>(reinterpret_cast<Address>(action) + 0x40);
         if (!FastPtrOk(reinterpret_cast<const void*>(arg40)))
@@ -2934,6 +3574,16 @@ namespace
 
         if (!isBgSummon)
         {
+            if (summonRecAddr != 0 && g_summonDiagLogs.fetch_add(1, std::memory_order_relaxed) < 16)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [SUMMON-DIAG] non-bg arg40=0x%llx(%s) rec=0x%llx ok=%d newQueues=%d",
+                    static_cast<unsigned long long>(arg40),
+                    ReadRecordName(arg40).c_str(),
+                    static_cast<unsigned long long>(summonRecAddr),
+                    ok ? 1 : 0,
+                    newQueues);
+            }
             g_nonBgActionCache[cacheIdx].store(arg40, std::memory_order_relaxed);
             return ok;
         }
@@ -2949,15 +3599,25 @@ namespace
 
         if ((!ok || newQueues == 0) && g_origQueueFmSpawn)
         {
-            const Address preferredChar = (g_selectedBossPreset == 5)
-                ? g_tgRecords.charHelm
-                : ((g_selectedBossPreset == 4)
-                    ? g_tgRecords.charSuladan
-                    : ((g_selectedBossPreset == 3)
-                        ? g_tgRecords.charTwin1
-                        : ((g_selectedBossPreset == 2)
-                            ? g_tgRecords.charIsildur
-                            : ((g_selectedBossPreset == 1) ? g_tgRecords.charWitchKing : g_tgRecords.charBalrog))));
+            const Address preferredChar = (g_selectedBossPreset == 10)
+                ? g_tgRecords.charCastamir
+                : ((g_selectedBossPreset == 9)
+                ? g_tgRecords.charIdril
+                : ((g_selectedBossPreset == 8)
+                ? g_tgRecords.charBaranor
+                : ((g_selectedBossPreset == 7)
+                    ? g_tgRecords.charAnnatar
+                : ((g_selectedBossPreset == 6)
+                    ? g_tgRecords.charSauronWar
+                    : ((g_selectedBossPreset == 5)
+                        ? g_tgRecords.charHelm
+                        : ((g_selectedBossPreset == 4)
+                            ? g_tgRecords.charSuladan
+                            : ((g_selectedBossPreset == 3)
+                                ? g_tgRecords.charTwin1
+                                : ((g_selectedBossPreset == 2)
+                                    ? g_tgRecords.charIsildur
+                                    : ((g_selectedBossPreset == 1) ? g_tgRecords.charWitchKing : g_tgRecords.charBalrog)))))))));
             const Address bossFm = FindActiveBossBodyguardFm(preferredChar);
             if (bossFm)
             {
@@ -3102,38 +3762,77 @@ namespace
                             (g_tgRecords.charTwin2 && charRec == g_tgRecords.charTwin2));
         const bool isSul = (g_tgRecords.charSuladan && charRec == g_tgRecords.charSuladan);
         const bool isHelm = (g_tgRecords.charHelm && charRec == g_tgRecords.charHelm);
+        const bool isSauronWar = (g_tgRecords.charSauronWar && charRec == g_tgRecords.charSauronWar);
+        const bool isAnnatar = (g_tgRecords.charAnnatar && charRec == g_tgRecords.charAnnatar);
+        const bool isBaranor = (g_tgRecords.charBaranor && charRec == g_tgRecords.charBaranor);
+        const bool isIdril = (g_tgRecords.charIdril && charRec == g_tgRecords.charIdril);
+        const bool isCastamir = (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir);
         const bool isNazgulBoss = (isWk || isIs || isSis || isSul || isHelm);
-        const Address expectedPers = isHelm
-            ? (g_tgRecords.persHelm ? g_tgRecords.persHelm : g_tgRecords.persSilent)
-            : (isSul
-                ? (g_tgRecords.persSuladan ? g_tgRecords.persSuladan : g_tgRecords.persSilent)
-                : (isSis
-                    ? (g_tgRecords.persSisters ? g_tgRecords.persSisters : g_tgRecords.persSilent)
-                    : (isIs
-                        ? (g_tgRecords.persIsildur ? g_tgRecords.persIsildur : g_tgRecords.persSilent)
-                        : (isWk
-                            ? (g_tgRecords.persWitchKing ? g_tgRecords.persWitchKing : g_tgRecords.persSilent)
-                            : g_tgRecords.persSilent))));
+        const Address expectedPers = isCastamir
+            ? (g_tgRecords.persCastamir ? g_tgRecords.persCastamir : g_tgRecords.persSilent)
+            : (isIdril
+            ? (g_tgRecords.persIdril ? g_tgRecords.persIdril : g_tgRecords.persSilent)
+            : (isBaranor
+            ? (g_tgRecords.persBaranor ? g_tgRecords.persBaranor : g_tgRecords.persSilent)
+            : (isAnnatar
+            ? (g_tgRecords.persAnnatar ? g_tgRecords.persAnnatar : g_tgRecords.persSilent)
+            : (isSauronWar
+                ? (g_tgRecords.persSauronWar ? g_tgRecords.persSauronWar : g_tgRecords.persSilent)
+                : (isHelm
+                    ? (g_tgRecords.persHelm ? g_tgRecords.persHelm : g_tgRecords.persSilent)
+                    : (isSul
+                        ? (g_tgRecords.persSuladan ? g_tgRecords.persSuladan : g_tgRecords.persSilent)
+                        : (isSis
+                            ? (g_tgRecords.persSisters ? g_tgRecords.persSisters : g_tgRecords.persSilent)
+                            : (isIs
+                                ? (g_tgRecords.persIsildur ? g_tgRecords.persIsildur : g_tgRecords.persSilent)
+                                : (isWk
+                                    ? (g_tgRecords.persWitchKing ? g_tgRecords.persWitchKing : g_tgRecords.persSilent)
+                                    : g_tgRecords.persSilent)))))))));
 
-        bool hasMeleeWhip = false, hasWkMace = false, hasIsSword = false, hasSickle = false, hasSulSword = false, hasHelmHammer = false, hasAnySlot = false;
-        SummarizeFMInventory(fm, hasMeleeWhip, hasWkMace, hasAnySlot, nullptr, &hasIsSword, &hasSickle, &hasSulSword, &hasHelmHammer);
-        const bool hasWeapon = isHelm ? hasHelmHammer : (isSul ? hasSulSword : (isSis ? hasSickle : (isIs ? hasIsSword : (isWk ? hasWkMace : hasMeleeWhip))));
+        bool hasMeleeWhip = false, hasWkMace = false, hasIsSword = false, hasSickle = false, hasSulSword = false, hasHelmHammer = false, hasSauronMace = false, hasAnySlot = false;
+        SummarizeFMInventory(fm, hasMeleeWhip, hasWkMace, hasAnySlot, nullptr, &hasIsSword, &hasSickle, &hasSulSword, &hasHelmHammer, &hasSauronMace);
         bool nazHasBrokenOrLegacy = false;
-        const bool nazMissingExtra = isHelm
-            ? IsHelmMissingAnyItem(fm, nazHasBrokenOrLegacy)
-            : (isSul
-                ? IsSuladanMissingAnyItem(fm, nazHasBrokenOrLegacy)
-                : (isSis
-                    ? IsSistersMissingAnyItem(fm, nazHasBrokenOrLegacy)
-                    : (isIs
-                        ? IsIsMissingAnyItem(fm, nazHasBrokenOrLegacy)
-                        : (isWk ? IsWkMissingAnyItem(fm, nazHasBrokenOrLegacy) : false))));
+        const bool nazMissingExtra = isCastamir
+            ? false
+            : (isIdril
+            ? false
+            : (isBaranor
+            ? false
+            : (isAnnatar
+            ? IsAnnatarMissingAnyItem(fm, nazHasBrokenOrLegacy)
+            : (isSauronWar
+                ? IsSauronWarMissingAnyItem(fm, nazHasBrokenOrLegacy)
+                : (isHelm
+                    ? IsHelmMissingAnyItem(fm, nazHasBrokenOrLegacy)
+                    : (isSul
+                        ? IsSuladanMissingAnyItem(fm, nazHasBrokenOrLegacy)
+                        : (isSis
+                            ? IsSistersMissingAnyItem(fm, nazHasBrokenOrLegacy)
+                            : (isIs
+                                ? IsIsMissingAnyItem(fm, nazHasBrokenOrLegacy)
+                                : (isWk ? IsWkMissingAnyItem(fm, nazHasBrokenOrLegacy) : false)))))))));
+        const bool hasWeapon = isCastamir ? HasCastamirSwordSafe(fm) : (isIdril ? HasIdrilSwordSafe(fm) : (isBaranor ? HasBaranorSwordSafe(fm) : (isAnnatar ? !nazMissingExtra : (isSauronWar ? hasSauronMace : (isHelm ? hasHelmHammer : (isSul ? hasSulSword : (isSis ? hasSickle : (isIs ? hasIsSword : (isWk ? hasWkMace : hasMeleeWhip)))))))));
 
-        const Address expectedRole = (isSis && g_tgRecords.roleSisters) ? g_tgRecords.roleSisters : g_tgRecords.roleEmpty;
+        const Address expectedRole = (isSis && g_tgRecords.roleSisters)
+            ? g_tgRecords.roleSisters
+            : ((isCastamir && g_tgRecords.roleCastamir)
+                ? g_tgRecords.roleCastamir
+                : ((isIdril && g_tgRecords.roleIdril)
+                ? g_tgRecords.roleIdril
+                : ((isBaranor && g_tgRecords.roleBaranor)
+                ? g_tgRecords.roleBaranor
+                : ((isAnnatar && g_tgRecords.roleAnnatar)
+                    ? g_tgRecords.roleAnnatar
+                    : ((isSauronWar && g_tgRecords.roleSauronWar) ? g_tgRecords.roleSauronWar : g_tgRecords.roleEmpty)))));
         const bool wrongRole = (expectedRole && roleRec != expectedRole);
         const bool wrongPers = (expectedPers && persRec != expectedPers);
-        const bool wrongTribe = (isNazgulBoss && g_tgRecords.tribeMystic && tribeRec != g_tgRecords.tribeMystic);
-        const bool dirtySmc = (!isNazgulBoss) ? HasResidualBossSmcSlots(fm) : false;
+        const bool wrongTribe = (isBaranor || isIdril || isCastamir)
+            ? (g_tgRecords.tribeGondor && tribeRec != g_tgRecords.tribeGondor)
+            : ((isSauronWar || isAnnatar)
+                ? (g_tgRecords.tribeSauron && tribeRec != g_tgRecords.tribeSauron)
+                : (isNazgulBoss && g_tgRecords.tribeMystic && tribeRec != g_tgRecords.tribeMystic));
+        const bool dirtySmc = (!isNazgulBoss && !isSauronWar && !isAnnatar && !isBaranor && !isIdril && !isCastamir) ? HasResidualBossSmcSlots(fm) : false;
         if (hasWeapon && !nazMissingExtra && !nazHasBrokenOrLegacy && !wrongRole && !wrongPers && !wrongTribe && !dirtySmc)
             return;
 
@@ -3143,13 +3842,13 @@ namespace
         auto fnRebuildDirect = ResolveFn<void(__fastcall*)(void*)>(Rva::RebuildDirect);
 
         if (wrongTribe)
-            WriteProtected(fm + FmOffset::TribeRecord, g_tgRecords.tribeMystic);
+            WriteProtected(fm + FmOffset::TribeRecord, (isBaranor || isIdril || isCastamir) ? g_tgRecords.tribeGondor : ((isSauronWar || isAnnatar) ? g_tgRecords.tribeSauron : g_tgRecords.tribeMystic));
         if (wrongRole && fnSetRoleCore)
             fnSetRoleCore(reinterpret_cast<void*>(fm), reinterpret_cast<void*>(expectedRole));
         if (wrongPers && fnSetPersonality)
             fnSetPersonality(reinterpret_cast<void*>(fm), reinterpret_cast<void*>(expectedPers));
         const bool needRebuild = (wrongRole || wrongTribe || !hasWeapon);
-        if (dirtySmc || (isNazgulBoss && needRebuild && fnRebuildDirect))
+        if (dirtySmc || ((isNazgulBoss || isSauronWar || isAnnatar) && needRebuild && fnRebuildDirect))
             ClearResidualBossSmcSlots(fm, sourceTag);
         if (fnRebuildDirect && needRebuild)
             fnRebuildDirect(reinterpret_cast<void*>(fm));
@@ -3209,6 +3908,52 @@ namespace
                     static_cast<unsigned long long>(reinterpret_cast<Address>(aiTemplate)),
                     ReadRecordName(reinterpret_cast<Address>(aiTemplate)).c_str(),
                     static_cast<unsigned long long>(reinterpret_cast<Address>(spawned)));
+            }
+            if (g_tgRecords.charSauronWar && bossCharRec == g_tgRecords.charSauronWar)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [SAURON-WF] Spawned fm=0x%llx ent=0x%llx aiTpl=0x%llx(%s) maceRAM=%d",
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(fmArg)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(spawned)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(aiTemplate)),
+                    ReadRecordName(reinterpret_cast<Address>(aiTemplate)).c_str(),
+                    IsSauronMaceDynamicLoaded() ? 1 : 0);
+            }
+            if (g_tgRecords.charAnnatar && bossCharRec == g_tgRecords.charAnnatar)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [ANNATAR] Spawned fm=0x%llx ent=0x%llx aiTpl=0x%llx(%s)",
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(fmArg)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(spawned)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(aiTemplate)),
+                    ReadRecordName(reinterpret_cast<Address>(aiTemplate)).c_str());
+            }
+            if (g_tgRecords.charBaranor && bossCharRec == g_tgRecords.charBaranor)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [BARANOR] Spawned fm=0x%llx ent=0x%llx aiTpl=0x%llx(%s)",
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(fmArg)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(spawned)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(aiTemplate)),
+                    ReadRecordName(reinterpret_cast<Address>(aiTemplate)).c_str());
+            }
+            if (g_tgRecords.charIdril && bossCharRec == g_tgRecords.charIdril)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [IDRIL] Spawned fm=0x%llx ent=0x%llx aiTpl=0x%llx(%s)",
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(fmArg)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(spawned)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(aiTemplate)),
+                    ReadRecordName(reinterpret_cast<Address>(aiTemplate)).c_str());
+            }
+            if (g_tgRecords.charCastamir && bossCharRec == g_tgRecords.charCastamir)
+            {
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [CASTAMIR] Spawned fm=0x%llx ent=0x%llx aiTpl=0x%llx(%s)",
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(fmArg)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(spawned)),
+                    static_cast<unsigned long long>(reinterpret_cast<Address>(aiTemplate)),
+                    ReadRecordName(reinterpret_cast<Address>(aiTemplate)).c_str());
             }
         }
 
@@ -3278,18 +4023,20 @@ namespace
                     readyInRam = (mgr && bundleAddr && g_origIsBundleLoaded)
                         ? g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(bundleAddr))
                         : false;
-                    weaponReady = (g_tgRecords.charHelm && charRec == g_tgRecords.charHelm)
-                        ? IsHelmHammerDynamicLoaded()
-                        : ((g_tgRecords.charSuladan && charRec == g_tgRecords.charSuladan)
-                            ? IsSulSwordDynamicLoaded()
-                            : (((g_tgRecords.charTwin1 && charRec == g_tgRecords.charTwin1) ||
-                                (g_tgRecords.charTwin2 && charRec == g_tgRecords.charTwin2))
-                                ? IsSickleChainDynamicLoaded()
-                                : ((g_tgRecords.charIsildur && charRec == g_tgRecords.charIsildur)
-                                    ? IsIsSwordDynamicLoaded()
-                                    : ((g_tgRecords.charWitchKing && charRec == g_tgRecords.charWitchKing)
-                                        ? IsWkMaceDynamicLoaded()
-                                        : IsWhipDynamicLoaded()))));
+                    weaponReady = (g_tgRecords.charSauronWar && charRec == g_tgRecords.charSauronWar)
+                        ? IsSauronMaceDynamicLoaded()
+                        : ((g_tgRecords.charHelm && charRec == g_tgRecords.charHelm)
+                            ? IsHelmHammerDynamicLoaded()
+                            : ((g_tgRecords.charSuladan && charRec == g_tgRecords.charSuladan)
+                                ? IsSulSwordDynamicLoaded()
+                                : (((g_tgRecords.charTwin1 && charRec == g_tgRecords.charTwin1) ||
+                                    (g_tgRecords.charTwin2 && charRec == g_tgRecords.charTwin2))
+                                    ? IsSickleChainDynamicLoaded()
+                                    : ((g_tgRecords.charIsildur && charRec == g_tgRecords.charIsildur)
+                                        ? IsIsSwordDynamicLoaded()
+                                        : ((g_tgRecords.charWitchKing && charRec == g_tgRecords.charWitchKing)
+                                            ? IsWkMaceDynamicLoaded()
+                                            : IsWhipDynamicLoaded())))));
                     AutoRepairBossFmForSpawn(fm, "QueueFmSpawnAutoRepair");
                     InspectAndEnsureBossInventory(fm, "QueueFmSpawnExecute", false);
                 }
@@ -3313,6 +4060,33 @@ namespace
                 static_cast<unsigned long long>(reinterpret_cast<Address>(res)));
         }
         return res;
+    }
+
+    __declspec(noinline) bool IsPlayerEntitySafe(Address ent)
+    {
+        if (!ent)
+            return false;
+        const Address base = g_gameBase.load(std::memory_order_relaxed);
+        if (!base)
+            return false;
+        __try
+        {
+            const Address begin = *reinterpret_cast<const Address*>(base + Rva::GlobalPlayerEntityBegin);
+            const Address end = *reinterpret_cast<const Address*>(base + Rva::GlobalPlayerEntityEnd);
+            if (!FastPtrOk(reinterpret_cast<const void*>(begin)) || end <= begin || end - begin > 0x100)
+                return false;
+            const std::size_t count = (end - begin) / sizeof(Address);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                if (*reinterpret_cast<const Address*>(begin + i * sizeof(Address)) == ent)
+                    return true;
+            }
+            return false;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
     }
 
     __declspec(noinline) bool TryCheckFriendlyBossPairSafe(
@@ -3350,9 +4124,171 @@ namespace
             if (!vFriendly)
                 return false;
 
-            const bool aFriendly = (*reinterpret_cast<const std::uint8_t*>(attackerEnt + 0x23B8) != 0) ||
+            const bool aFriendly = IsPlayerEntitySafe(attackerEnt) ||
+                (*reinterpret_cast<const std::uint8_t*>(attackerEnt + 0x23B8) != 0) ||
                 IsFriendlyAlignmentFast(aAlign);
             return aFriendly;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    __declspec(noinline) bool TryShouldBlockBossDamageInfoSafe(
+        const void* victimCombatComp,
+        const void* dmgInfo)
+    {
+        __try
+        {
+            const Address victimCc = reinterpret_cast<Address>(victimCombatComp);
+            const Address victimEnt = *reinterpret_cast<const Address*>(victimCc + 0x48);
+            if (!FastPtrOk(reinterpret_cast<const void*>(victimEnt)) || !IsFastSpawnedBossEnt(victimEnt))
+                return false;
+
+            const Address dmgPtr = reinterpret_cast<Address>(dmgInfo);
+            const Address atkCc = *reinterpret_cast<const Address*>(dmgPtr + 0x20);
+            if (!FastPtrOk(reinterpret_cast<const void*>(atkCc)))
+                return false;
+            const Address attackerEnt = *reinterpret_cast<const Address*>(atkCc + 0x48);
+            if (!FastPtrOk(reinterpret_cast<const void*>(attackerEnt)) || attackerEnt == victimEnt)
+                return false;
+
+            const Address vAlign = *reinterpret_cast<const Address*>(victimEnt + 0x2410);
+            const Address aAlign = *reinterpret_cast<const Address*>(attackerEnt + 0x2410);
+            const Address vSlot4 = *reinterpret_cast<const Address*>(victimEnt + 0x2EE0);
+            const Address aSlot4 = *reinterpret_cast<const Address*>(attackerEnt + 0x2EE0);
+            auto isDuelist = [](Address al) -> bool
+            {
+                return al != 0 && (al == g_tgRecords.alignDuelistA ||
+                                   al == g_tgRecords.alignDuelistB ||
+                                   al == g_tgRecords.alignDuelistC);
+            };
+            const Address vEffDuel = isDuelist(vAlign) ? vAlign : (isDuelist(vSlot4) ? vSlot4 : 0);
+            const Address aEffDuel = isDuelist(aAlign) ? aAlign : (isDuelist(aSlot4) ? aSlot4 : 0);
+            if (vEffDuel && aEffDuel && vEffDuel != aEffDuel)
+                return false;
+
+            const bool vFriendly = (*reinterpret_cast<const std::uint8_t*>(victimEnt + 0x23B8) != 0) ||
+                IsFriendlyAlignmentFast(vAlign);
+            if (!vFriendly)
+                return false;
+
+            return IsPlayerEntitySafe(attackerEnt) ||
+                (*reinterpret_cast<const std::uint8_t*>(attackerEnt + 0x23B8) != 0) ||
+                IsFriendlyAlignmentFast(aAlign);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    std::atomic<ULONGLONG> g_lastDmgBlkLogTick{ 0 };
+    std::atomic<int> g_dmgBlkLogCount{ 0 };
+
+    void LogBossDmgBlockedThrottled(const char* via, Address victimEnt, Address attackerEnt)
+    {
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG prev = g_lastDmgBlkLogTick.load(std::memory_order_relaxed);
+        if (now - prev < 1500ULL)
+            return;
+        if (g_dmgBlkLogCount.load(std::memory_order_relaxed) >= 30)
+            return;
+        g_lastDmgBlkLogTick.store(now, std::memory_order_relaxed);
+        g_dmgBlkLogCount.fetch_add(1, std::memory_order_relaxed);
+        Address vAlign = 0, aAlign = 0;
+        TryReadDirectSafe(victimEnt + 0x2410, vAlign);
+        TryReadDirectSafe(attackerEnt + 0x2410, aAlign);
+        CF_LOG_VERBOSE(
+            "Captain Forms: [BARANOR-DMG-BLK] via=%s isPlayer=%d victim=0x%llx(vAlign=%s) atk=0x%llx(aAlign=%s)",
+            via ? via : "?",
+            IsPlayerEntitySafe(attackerEnt) ? 1 : 0,
+            static_cast<unsigned long long>(victimEnt),
+            vAlign ? ReadRecordName(vAlign).c_str() : "null",
+            static_cast<unsigned long long>(attackerEnt),
+            aAlign ? ReadRecordName(aAlign).c_str() : "null");
+    }
+
+    std::atomic<ULONGLONG> g_lastSdbDbgTick{ 0 };
+    std::atomic<int> g_sdbDbgLogCount{ 0 };
+
+    __declspec(noinline) bool TryShouldBlockSdbSafe(
+        const void* victimCombatComp,
+        const void* arg2,
+        const void* arg4,
+        Address& outVictimEnt,
+        bool& outViaArg4)
+    {
+        outVictimEnt = 0;
+        outViaArg4 = false;
+        __try
+        {
+            const Address victimCc = reinterpret_cast<Address>(victimCombatComp);
+            const Address victimEnt = *reinterpret_cast<const Address*>(victimCc + 0x48);
+            if (!FastPtrOk(reinterpret_cast<const void*>(victimEnt)) || !IsFastSpawnedBossEnt(victimEnt))
+                return false;
+
+            const Address vAlign = *reinterpret_cast<const Address*>(victimEnt + 0x2410);
+            const Address vSlot4 = *reinterpret_cast<const Address*>(victimEnt + 0x2EE0);
+            const bool vFriendly = (*reinterpret_cast<const std::uint8_t*>(victimEnt + 0x23B8) != 0) ||
+                IsFriendlyAlignmentFast(vAlign);
+            if (!vFriendly)
+                return false;
+
+            auto isDuelist = [](Address al) -> bool
+            {
+                return al != 0 && (al == g_tgRecords.alignDuelistA ||
+                                   al == g_tgRecords.alignDuelistB ||
+                                   al == g_tgRecords.alignDuelistC);
+            };
+            const Address vEffDuel = isDuelist(vAlign) ? vAlign : (isDuelist(vSlot4) ? vSlot4 : 0);
+
+            // NEVER dereference arg2 + 0x23B8! arg2 (rdx) is a GameDB pointer (e.g. Character.Alignments / record), NOT CCharacter*!
+            const Address a2 = reinterpret_cast<Address>(arg2);
+            if (a2 != 0 && ((g_tgRecords.alignPlayer && a2 == g_tgRecords.alignPlayer) || IsFriendlyAlignmentFast(a2)))
+            {
+                if (!vEffDuel || a2 == vEffDuel)
+                {
+                    outVictimEnt = victimEnt;
+                    outViaArg4 = false;
+                    return true;
+                }
+            }
+
+            // Check arg4 (r9) ONLY when it is a verified CCombatComp* whose +0x48 entity vtable lives in game image!
+            const Address arg4Addr = reinterpret_cast<Address>(arg4);
+            if (arg4Addr != 0 && FastPtrOk(reinterpret_cast<const void*>(arg4Addr)) && ((arg4Addr & 7u) == 0u))
+            {
+                const Address base = g_gameBase.load(std::memory_order_relaxed);
+                const Address imgEnd = g_gameImageEnd.load(std::memory_order_relaxed);
+                const Address attackerEnt = *reinterpret_cast<const Address*>(arg4Addr + 0x48);
+                if (attackerEnt != 0 && attackerEnt != victimEnt &&
+                    FastPtrOk(reinterpret_cast<const void*>(attackerEnt)) && ((attackerEnt & 7u) == 0u))
+                {
+                    const Address aVt = *reinterpret_cast<const Address*>(attackerEnt);
+                    if (base != 0 && (imgEnd <= base || (aVt >= base && aVt < imgEnd)))
+                    {
+                        const Address aAlign = *reinterpret_cast<const Address*>(attackerEnt + 0x2410);
+                        const Address aSlot4 = *reinterpret_cast<const Address*>(attackerEnt + 0x2EE0);
+                        const Address aEffDuel = isDuelist(aAlign) ? aAlign : (isDuelist(aSlot4) ? aSlot4 : 0);
+                        if (vEffDuel && aEffDuel && vEffDuel != aEffDuel)
+                            return false;
+
+                        const bool aIsPlayer = IsPlayerEntitySafe(attackerEnt);
+                        const bool aIsFriendly = aIsPlayer ||
+                            (*reinterpret_cast<const std::uint8_t*>(attackerEnt + 0x23B8) != 0) ||
+                            IsFriendlyAlignmentFast(aAlign);
+                        if (aIsFriendly)
+                        {
+                            outVictimEnt = victimEnt;
+                            outViaArg4 = true;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
@@ -3366,17 +4302,58 @@ namespace
         void* arg3,
         void* attackData)
     {
+        // v0.14.6-dev: Surgical Poison/friendly knockdown block BEFORE 0xFAF18 (PoisonLvl1_POST).
+        // NEVER reads arg2+0x23B8 (rdx is a GameDB pointer, NOT CCharacter*).
+        // Only returns false when arg2 is Player/friendly alignment OR arg4 (r9) is a verified Player/ally CCombatComp*.
         if (g_runtimeHooksReady.load(std::memory_order_relaxed) &&
             FastPtrOk(victimCombatComp) &&
-            FastPtrOk(attackerCharEntity) &&
-            g_fastFriendlyAlignCount > 0 &&
-            TryCheckFriendlyBossPairSafe(victimCombatComp, attackerCharEntity))
+            g_fastFriendlyAlignCount > 0)
         {
-            return false;
+            Address vEnt = 0;
+            bool viaArg4 = false;
+            if (TryShouldBlockSdbSafe(victimCombatComp, attackerCharEntity, attackData, vEnt, viaArg4))
+            {
+                const ULONGLONG now = GetTickCount64();
+                const ULONGLONG prev = g_lastSdbDbgTick.load(std::memory_order_relaxed);
+                if (now - prev >= 1200ULL && g_sdbDbgLogCount.load(std::memory_order_relaxed) < 10)
+                {
+                    g_lastSdbDbgTick.store(now, std::memory_order_relaxed);
+                    g_sdbDbgLogCount.fetch_add(1, std::memory_order_relaxed);
+                    const Address a2 = reinterpret_cast<Address>(attackerCharEntity);
+                    std::string a2Name = a2 ? ReadRecordName(a2) : std::string();
+                    CF_LOG_VERBOSE(
+                        "Captain Forms: [SDB-DBG] BLK via=%s victim=0x%llx arg2=0x%llx(%s)",
+                        viaArg4 ? "arg4" : "arg2",
+                        static_cast<unsigned long long>(vEnt),
+                        static_cast<unsigned long long>(a2),
+                        a2Name.empty() ? "?" : a2Name.c_str());
+                }
+                return false;
+            }
         }
         return g_origShouldDamageByAlignment
             ? g_origShouldDamageByAlignment(victimCombatComp, attackerCharEntity, arg3, attackData)
             : true;
+    }
+
+    void __fastcall Hooked_ApplyDamageInternal(void* victimCombatComp, void* dmgInfo)
+    {
+        if (g_runtimeHooksReady.load(std::memory_order_relaxed) &&
+            FastPtrOk(victimCombatComp) &&
+            FastPtrOk(dmgInfo) &&
+            g_fastFriendlyAlignCount > 0 &&
+            TryShouldBlockBossDamageInfoSafe(victimCombatComp, dmgInfo))
+        {
+            Address vEnt = 0, aCc = 0, aEnt = 0;
+            TryReadDirectSafe(reinterpret_cast<Address>(victimCombatComp) + 0x48, vEnt);
+            TryReadDirectSafe(reinterpret_cast<Address>(dmgInfo) + 0x20, aCc);
+            if (FastPtrOk(reinterpret_cast<const void*>(aCc)))
+                TryReadDirectSafe(aCc + 0x48, aEnt);
+            LogBossDmgBlockedThrottled("AD", vEnt, aEnt);
+            return;
+        }
+        if (g_origApplyDamageInternal)
+            g_origApplyDamageInternal(victimCombatComp, dmgInfo);
     }
 
     __declspec(noinline) std::uint32_t TryReadPlayerTickSafe(const void* player)
@@ -3534,7 +4511,7 @@ namespace
         else
         {
             g_lastAction = "Garrison Trait-Lock Fix: SEH exception while writing +0x1F8/+0x200.";
-            CF_LOG_VERBOSE(
+            ModLoader::LogAPI::GetSingleton()->Log(
                 "Captain Forms: [GARRISON-FIX] ok=0 (SEH) dst=0x%llx",
                 static_cast<unsigned long long>(dst));
         }
@@ -3576,6 +4553,38 @@ namespace
 
     bool __fastcall Hooked_SetMountCore(void* thisObj, void* seat, void* rider, void* mount)
     {
+        if (g_runtimeHooksReady.load(std::memory_order_relaxed) &&
+            (g_tgRecords.charSauronWar || g_tgRecords.charAnnatar) &&
+            (FastPtrOk(rider) || FastPtrOk(mount)))
+        {
+            const Address riderAddr = reinterpret_cast<Address>(rider);
+            const Address mountAddr = reinterpret_cast<Address>(mount);
+            bool hitSauronWar = false;
+            {
+                std::lock_guard<std::mutex> lock(g_wkTrackMutex);
+                for (const auto& entry : g_trackedBossEntities)
+                {
+                    if (((g_tgRecords.charSauronWar && entry.charRec == g_tgRecords.charSauronWar) ||
+                         (g_tgRecords.charAnnatar && entry.charRec == g_tgRecords.charAnnatar)) &&
+                        ((riderAddr && entry.ent == riderAddr) || (mountAddr && entry.ent == mountAddr)))
+                    {
+                        hitSauronWar = true;
+                        break;
+                    }
+                }
+            }
+            if (hitSauronWar)
+            {
+                if (g_setMountBlockLogs.fetch_add(1, std::memory_order_relaxed) < 16)
+                {
+                    CF_LOG_VERBOSE(
+                        "Captain Forms: [SAURON/ANNATAR] SetMountCore blocked rider=0x%llx mount=0x%llx (anti-mount rig guard)",
+                        static_cast<unsigned long long>(riderAddr),
+                        static_cast<unsigned long long>(mountAddr));
+                }
+                return false;
+            }
+        }
         if (g_runtimeHooksReady.load(std::memory_order_relaxed) &&
             g_tgRecords.charTypeNazgul &&
             FastPtrOk(rider) &&
@@ -3690,9 +4699,9 @@ namespace
                 const int owner = static_cast<int>(g_tgRecords.bossVoiceKeyOwner[i]);
                 if (muteAll)
                     return owner;
-                if (owner >= 0 && owner < 6 && g_bossVoiceMuted[owner].load(std::memory_order_relaxed))
+                if (owner >= 0 && owner < 11 && g_bossVoiceMuted[owner].load(std::memory_order_relaxed))
                     return owner;
-                if (owner == 6)
+                if (owner == 99)
                 {
                     for (int nb = 1; nb < 6; ++nb)
                     {
@@ -3706,9 +4715,24 @@ namespace
         return -1;
     }
 
+    __declspec(noinline) bool TryDispatchAudioKeySafe(void* audioHookSys, Address keyRec, std::uint32_t srcId)
+    {
+        __try
+        {
+            g_origDispatchAudioKey(audioHookSys, reinterpret_cast<void*>(keyRec), srcId, 0);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
     // v0.9.3: 0x02CEBB0 filters ONLY the 10 private Boss voice keys (NO shared srcId collision!).
     void __fastcall Hooked_DispatchAudioKey(void* audioHookSys, void* keyRec, std::uint32_t srcId, std::uint32_t tgtId)
     {
+        if (audioHookSys && !g_audioHookSys.load(std::memory_order_relaxed))
+            g_audioHookSys.store(audioHookSys, std::memory_order_release);
         if (g_anyBossVoiceMuted.load(std::memory_order_relaxed) && keyRec)
         {
             const Address k = reinterpret_cast<Address>(keyRec);
@@ -3745,7 +4769,7 @@ namespace
         const int privBoss = MatchPrivateBossVoiceKey(k, muteAll);
         const Address srcAddr = reinterpret_cast<Address>(srcEntity);
         const int entBoss = srcAddr ? GetFastBossIdxByEntity(srcAddr) : -1;
-        const bool entMuted = (entBoss >= 0 && entBoss < 6 &&
+        const bool entMuted = (entBoss >= 0 && entBoss < 11 &&
             (muteAll || g_bossVoiceMuted[entBoss].load(std::memory_order_relaxed)));
         const bool isVoiceKey = IsCachedVoiceKeyRec(k);
         const bool shouldBlock = (privBoss >= 0) || (entMuted && isVoiceKey);
@@ -4037,6 +5061,126 @@ namespace
         return g_balrogShowdownDlgPool[static_cast<std::size_t>(idx)];
     }
 
+    std::uint32_t NextSauronShowdownRand()
+    {
+        std::uint32_t x = g_sauronShowdownRngState.load(std::memory_order_relaxed) ^ static_cast<std::uint32_t>(GetTickCount64());
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        if (x == 0)
+            x = 0x2545F491u;
+        g_sauronShowdownRngState.store(x, std::memory_order_relaxed);
+        return x;
+    }
+
+    Address PickRandomSauronShowdownDlg()
+    {
+        if (g_sauronShowdownDlgCount == 0)
+            return 0;
+        std::lock_guard<std::mutex> lock(g_sauronShowdownBagMutex);
+        const int count = static_cast<int>(g_sauronShowdownDlgCount);
+        if (g_sauronShowdownBagPos == 0 || g_sauronShowdownBagPos >= g_sauronShowdownDlgCount)
+        {
+            for (int i = 0; i < count; ++i)
+                g_sauronShowdownBag[static_cast<std::size_t>(i)] = i;
+            for (int i = count - 1; i > 0; --i)
+            {
+                const int j = static_cast<int>(NextSauronShowdownRand() % static_cast<std::uint32_t>(i + 1));
+                std::swap(g_sauronShowdownBag[static_cast<std::size_t>(i)], g_sauronShowdownBag[static_cast<std::size_t>(j)]);
+            }
+            const int prev = g_sauronShowdownLastIdx.load(std::memory_order_relaxed);
+            if (count > 1 && g_sauronShowdownBag[0] == prev)
+            {
+                const int swapIdx = 1 + static_cast<int>(NextSauronShowdownRand() % static_cast<std::uint32_t>(count - 1));
+                std::swap(g_sauronShowdownBag[0], g_sauronShowdownBag[static_cast<std::size_t>(swapIdx)]);
+            }
+            g_sauronShowdownBagPos = 0;
+        }
+        const int idx = g_sauronShowdownBag[g_sauronShowdownBagPos++];
+        g_sauronShowdownLastIdx.store(idx, std::memory_order_relaxed);
+        return g_sauronShowdownDlgPool[static_cast<std::size_t>(idx)];
+    }
+
+    std::uint32_t NextAnnatarShowdownRand()
+    {
+        std::uint32_t x = g_annatarShowdownRngState.load(std::memory_order_relaxed) ^ static_cast<std::uint32_t>(GetTickCount64());
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        if (x == 0)
+            x = 0x85A308D3u;
+        g_annatarShowdownRngState.store(x, std::memory_order_relaxed);
+        return x;
+    }
+
+    Address PickRandomAnnatarShowdownDlg()
+    {
+        if (g_annatarShowdownDlgCount == 0)
+            return 0;
+        std::lock_guard<std::mutex> lock(g_annatarShowdownBagMutex);
+        const int count = static_cast<int>(g_annatarShowdownDlgCount);
+        if (g_annatarShowdownBagPos == 0 || g_annatarShowdownBagPos >= g_annatarShowdownDlgCount)
+        {
+            for (int i = 0; i < count; ++i)
+                g_annatarShowdownBag[static_cast<std::size_t>(i)] = i;
+            for (int i = count - 1; i > 0; --i)
+            {
+                const int j = static_cast<int>(NextAnnatarShowdownRand() % static_cast<std::uint32_t>(i + 1));
+                std::swap(g_annatarShowdownBag[static_cast<std::size_t>(i)], g_annatarShowdownBag[static_cast<std::size_t>(j)]);
+            }
+            const int prev = g_annatarShowdownLastIdx.load(std::memory_order_relaxed);
+            if (count > 1 && g_annatarShowdownBag[0] == prev)
+            {
+                const int swapIdx = 1 + static_cast<int>(NextAnnatarShowdownRand() % static_cast<std::uint32_t>(count - 1));
+                std::swap(g_annatarShowdownBag[0], g_annatarShowdownBag[static_cast<std::size_t>(swapIdx)]);
+            }
+            g_annatarShowdownBagPos = 0;
+        }
+        const int idx = g_annatarShowdownBag[g_annatarShowdownBagPos++];
+        g_annatarShowdownLastIdx.store(idx, std::memory_order_relaxed);
+        return g_annatarShowdownDlgPool[static_cast<std::size_t>(idx)];
+    }
+
+    std::uint32_t NextBaranorShowdownRand()
+    {
+        std::uint32_t x = g_baranorShowdownRngState.load(std::memory_order_relaxed) ^ static_cast<std::uint32_t>(GetTickCount64());
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        if (x == 0)
+            x = 0xBB67AE85u;
+        g_baranorShowdownRngState.store(x, std::memory_order_relaxed);
+        return x;
+    }
+
+    Address PickRandomBaranorShowdownDlg()
+    {
+        if (g_baranorShowdownDlgCount == 0)
+            return 0;
+        std::lock_guard<std::mutex> lock(g_baranorShowdownBagMutex);
+        const int count = static_cast<int>(g_baranorShowdownDlgCount);
+        if (g_baranorShowdownBagPos == 0 || g_baranorShowdownBagPos >= g_baranorShowdownDlgCount)
+        {
+            for (int i = 0; i < count; ++i)
+                g_baranorShowdownBag[static_cast<std::size_t>(i)] = i;
+            for (int i = count - 1; i > 0; --i)
+            {
+                const int j = static_cast<int>(NextBaranorShowdownRand() % static_cast<std::uint32_t>(i + 1));
+                std::swap(g_baranorShowdownBag[static_cast<std::size_t>(i)], g_baranorShowdownBag[static_cast<std::size_t>(j)]);
+            }
+            const int prev = g_baranorShowdownLastIdx.load(std::memory_order_relaxed);
+            if (count > 1 && g_baranorShowdownBag[0] == prev)
+            {
+                const int swapIdx = 1 + static_cast<int>(NextBaranorShowdownRand() % static_cast<std::uint32_t>(count - 1));
+                std::swap(g_baranorShowdownBag[0], g_baranorShowdownBag[static_cast<std::size_t>(swapIdx)]);
+            }
+            g_baranorShowdownBagPos = 0;
+        }
+        const int idx = g_baranorShowdownBag[g_baranorShowdownBagPos++];
+        g_baranorShowdownLastIdx.store(idx, std::memory_order_relaxed);
+        return g_baranorShowdownDlgPool[static_cast<std::size_t>(idx)];
+    }
+
     void* FindDialogEntryInMgrSafe(void* mgr, Address targetDlgRec)
     {
         if (!mgr || !targetDlgRec)
@@ -4100,7 +5244,7 @@ namespace
 
     bool IsBossIdxMuted(int bossIdx, bool muteAll)
     {
-        if (bossIdx < 0 || bossIdx >= 6)
+        if (bossIdx < 0 || bossIdx >= 11)
             return false;
         return muteAll || g_bossVoiceMuted[bossIdx].load(std::memory_order_relaxed);
     }
@@ -4155,7 +5299,8 @@ namespace
             const int entBoss = spkAddr ? GetFastBossIdxByEntity(spkAddr) : -1;
             const int dlgBossM8 = MatchBossDlgEvent(recMinus8);
             const int dlgBossF0 = MatchBossDlgEvent(field0);
-            const int matchedBoss = (entBoss >= 0 && IsBossIdxMuted(entBoss, muteAll)) ? entBoss
+            const int matchedBoss = (entBoss >= 0)
+                ? (IsBossIdxMuted(entBoss, muteAll) ? entBoss : -1)
                 : ((dlgBossM8 >= 0 && IsBossIdxMuted(dlgBossM8, muteAll)) ? dlgBossM8
                     : ((dlgBossF0 >= 0 && IsBossIdxMuted(dlgBossF0, muteAll)) ? dlgBossF0 : -1));
             if (matchedBoss >= 0)
@@ -4208,6 +5353,7 @@ namespace
                 const Address chosen = PickRandomWkShowdownDlg();
                 if (chosen)
                 {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
                     void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
                     void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
                     const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
@@ -4228,6 +5374,7 @@ namespace
                 const Address chosen = PickRandomIsildurShowdownDlg();
                 if (chosen)
                 {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
                     void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
                     void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
                     const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
@@ -4248,6 +5395,7 @@ namespace
                 const Address chosen = PickRandomSuladanShowdownDlg();
                 if (chosen)
                 {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
                     void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
                     void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
                     const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
@@ -4268,6 +5416,7 @@ namespace
                 const Address chosen = PickRandomHelmShowdownDlg();
                 if (chosen)
                 {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
                     void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
                     void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
                     const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
@@ -4288,6 +5437,7 @@ namespace
                 const Address chosen = PickRandomSistersShowdownDlg();
                 if (chosen)
                 {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
                     void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
                     void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
                     const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
@@ -4308,6 +5458,7 @@ namespace
                 const Address chosen = PickRandomBalrogShowdownDlg();
                 if (chosen)
                 {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
                     void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
                     void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
                     const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
@@ -4317,6 +5468,96 @@ namespace
                         didSwap ? 1 : 0);
                     return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, useEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
                 }
+            }
+        }
+        if (g_dlgSauronShowdownTrigger && g_sauronShowdownDlgCount > 0 && !IsWkShowdownBlockedBySiegeOrThrone())
+        {
+            Address recM8 = 0, f0 = 0;
+            TryInspectDialogEntrySafe(dialogEntry, recM8, f0);
+            if (recM8 == g_dlgSauronShowdownTrigger || f0 == g_dlgSauronShowdownTrigger)
+            {
+                const Address chosen = PickRandomSauronShowdownDlg();
+                if (chosen)
+                {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
+                    void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
+                    void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
+                    const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
+                    CF_LOG_VERBOSE(
+                        "Captain Forms: [SAURON-SHWDN] dlg=%s swapped=%d",
+                        ReadRecordName(chosen).c_str(),
+                        didSwap ? 1 : 0);
+                    return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, useEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
+                }
+            }
+        }
+        if (g_dlgAnnatarShowdownTrigger && g_annatarShowdownDlgCount > 0 && !IsWkShowdownBlockedBySiegeOrThrone())
+        {
+            Address recM8 = 0, f0 = 0;
+            TryInspectDialogEntrySafe(dialogEntry, recM8, f0);
+            if (recM8 == g_dlgAnnatarShowdownTrigger || f0 == g_dlgAnnatarShowdownTrigger)
+            {
+                const Address chosen = PickRandomAnnatarShowdownDlg();
+                if (chosen)
+                {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
+                    void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
+                    void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
+                    const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
+                    CF_LOG_VERBOSE(
+                        "Captain Forms: [ANNATAR-SHWDN] dlg=%s swapped=%d",
+                        ReadRecordName(chosen).c_str(),
+                        didSwap ? 1 : 0);
+                    return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, useEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
+                }
+            }
+        }
+        if (g_dlgBaranorShowdownTrigger && g_baranorShowdownDlgCount > 0 && !IsWkShowdownBlockedBySiegeOrThrone())
+        {
+            Address recM8 = 0, f0 = 0;
+            TryInspectDialogEntrySafe(dialogEntry, recM8, f0);
+            if (recM8 == g_dlgBaranorShowdownTrigger || f0 == g_dlgBaranorShowdownTrigger)
+            {
+                const Address chosen = PickRandomBaranorShowdownDlg();
+                if (chosen)
+                {
+                    g_lastBaranorShowdownMs.store(GetTickCount64(), std::memory_order_release);
+                    void* swappedEntry = FindDialogEntryInMgrSafe(mgr, chosen);
+                    void* useEntry = swappedEntry ? swappedEntry : dialogEntry;
+                    const bool didSwap = (swappedEntry != nullptr && swappedEntry != dialogEntry);
+                    CF_LOG_VERBOSE(
+                        "Captain Forms: [BARANOR-SHWDN] dlg=%s swapped=%d",
+                        ReadRecordName(chosen).c_str(),
+                        didSwap ? 1 : 0);
+                    return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, useEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
+                }
+            }
+        }
+        if (g_dlgIdrilShowdownTrigger && !IsWkShowdownBlockedBySiegeOrThrone())
+        {
+            Address recM8 = 0, f0 = 0;
+            TryInspectDialogEntrySafe(dialogEntry, recM8, f0);
+            if (recM8 == g_dlgIdrilShowdownTrigger || f0 == g_dlgIdrilShowdownTrigger)
+            {
+                g_lastIdrilShowdownMs.store(GetTickCount64(), std::memory_order_release);
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [IDRIL-SHWDN] dlg=%s swapped=0",
+                    ReadRecordName(g_dlgIdrilShowdownTrigger).c_str());
+                return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, dialogEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
+            }
+        }
+        if (g_dlgCastamirShowdownTrigger && !IsWkShowdownBlockedBySiegeOrThrone())
+        {
+            Address recM8 = 0, f0 = 0;
+            TryInspectDialogEntrySafe(dialogEntry, recM8, f0);
+            if (recM8 == g_dlgCastamirShowdownTrigger || f0 == g_dlgCastamirShowdownTrigger)
+            {
+                g_lastCastamirShowdownMs.store(GetTickCount64(), std::memory_order_release);
+                g_castamirPitIntroOneShotPending.store(true, std::memory_order_release);
+                CF_LOG_VERBOSE(
+                    "Captain Forms: [CASTAMIR-SHWDN] dlg=%s oneShot=1",
+                    ReadRecordName(g_dlgCastamirShowdownTrigger).c_str());
+                return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, dialogEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
             }
         }
         return g_origEvalDialogEvent ? g_origEvalDialogEvent(mgr, dialogEntry, speakerCtx, lastTimeOrId, flag) : nullptr;
@@ -4336,7 +5577,8 @@ namespace
             const int entBoss = spkAddr ? GetFastBossIdxByEntity(spkAddr) : -1;
             const int dlgBoss = MatchBossDlgEvent(rdxAddr);
             const int dlgBossD = MatchBossDlgEvent(rdxDeref);
-            const int matchedBoss = (entBoss >= 0 && IsBossIdxMuted(entBoss, muteAll)) ? entBoss
+            const int matchedBoss = (entBoss >= 0)
+                ? (IsBossIdxMuted(entBoss, muteAll) ? entBoss : -1)
                 : ((dlgBoss >= 0 && IsBossIdxMuted(dlgBoss, muteAll)) ? dlgBoss
                     : ((dlgBossD >= 0 && IsBossIdxMuted(dlgBossD, muteAll)) ? dlgBossD : -1));
             if (matchedBoss >= 0)
@@ -4365,6 +5607,45 @@ namespace
         return g_origIsDialogSuppressed ? g_origIsDialogSuppressed(mgrOrCooldown, dialogRecOrData, speakerCtx, lastTimeOrId) : false;
     }
 
+    // v0.11.1-dev: Lightweight C++ string override for Sauron (War Form) ONLY.
+    // Reimplements the 4-instruction 0x471EF4 tail directly (no RIP-rel trampoline copy!) and returns UTF-16LE wchar_t*.
+    const wchar_t* __fastcall Hooked_LookupLocalizedString(std::uint32_t strHash)
+    {
+        const Address base = g_gameBase.load(std::memory_order_relaxed);
+        void* locMgr = base ? *reinterpret_cast<void* const*>(base + Rva::GlobalLocMgrPtr) : nullptr;
+        using GetStrVtblFn = const wchar_t*(__fastcall*)(void*, std::uint32_t, std::uint32_t);
+        if (strHash == kHashAppNameSauron || strHash == kHashAppNameSauronWarForm)
+        {
+            std::int8_t lang = g_locIsPtBr.load(std::memory_order_relaxed);
+            if (lang < 0 && locMgr)
+            {
+                void* const* vtbl = *reinterpret_cast<void* const* const*>(locMgr);
+                const wchar_t* wk = reinterpret_cast<GetStrVtblFn>(vtbl[0x48 / 8])(locMgr, kHashAppNameWitchKing, 0);
+                lang = (wk && std::wcsstr(wk, L"Bruxo") != nullptr) ? 1 : 0;
+                g_locIsPtBr.store(lang, std::memory_order_relaxed);
+            }
+            return (lang == 0) ? L"Sauron, War Form" : L"Sauron, Forma de Guerra";
+        }
+        if (strHash == kHashAppNameAnnatar)
+        {
+            std::int8_t lang = g_locIsPtBr.load(std::memory_order_relaxed);
+            if (lang < 0 && locMgr)
+            {
+                void* const* vtbl = *reinterpret_cast<void* const* const*>(locMgr);
+                const wchar_t* wk = reinterpret_cast<GetStrVtblFn>(vtbl[0x48 / 8])(locMgr, kHashAppNameWitchKing, 0);
+                lang = (wk && std::wcsstr(wk, L"Bruxo") != nullptr) ? 1 : 0;
+                g_locIsPtBr.store(lang, std::memory_order_relaxed);
+            }
+            return (lang == 0) ? L"Annatar, Lord of Gifts" : L"Annatar, o Senhor dos Presentes";
+        }
+        if (strHash == kHashAppNameCastamir)
+            return L"General Castamir";
+        if (!locMgr)
+            return reinterpret_cast<const wchar_t*>(base + Rva::LocFallbackEmptyW);
+        void* const* vtbl = *reinterpret_cast<void* const* const*>(locMgr);
+        return reinterpret_cast<GetStrVtblFn>(vtbl[0x48 / 8])(locMgr, strHash, 0);
+    }
+
     void InstallRuntimeHooks()
     {
         const std::uint8_t kIsBundlePrefix[10] = { 0x48, 0x83, 0xEC, 0x28, 0x4C, 0x8B, 0xC2, 0x4C, 0x8B, 0xC9 };
@@ -4376,6 +5657,7 @@ namespace
         const std::uint8_t kSummonActionPrefix[10] = { 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10 };
         const std::uint8_t kSpawnCharFmPrefix[15] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x4C, 0x89, 0x48, 0x20, 0x4C, 0x89, 0x40, 0x18 };
         const std::uint8_t kShouldDmgAlignPrefix[15] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18 };
+        const std::uint8_t kApplyDamagePrefix[15] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x68, 0x10, 0x48, 0x89, 0x70, 0x18 };
         const std::uint8_t kPlayerUpdatePrefix[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20 };
         const std::uint8_t kPlayerCombatTickPrefix[15] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18, 0x48, 0x89, 0x78, 0x20 };
         const std::uint8_t kSetMountCorePrefix[15] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18 };
@@ -4389,8 +5671,10 @@ namespace
         const std::uint8_t kDispatchAudioKeyLuaPrefix[6] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 };
         const std::uint8_t kEvalDialogEventPrefix[15] = { 0x48, 0x89, 0x5C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x4C, 0x24, 0x08 };
         const std::uint8_t kIsDialogSuppressedPrefix[15] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x70, 0x10, 0x48, 0x89, 0x78, 0x20 };
+        const std::uint8_t kLookupLocStrPrefix[9] = { 0x8B, 0xD1, 0x48, 0x8B, 0x0D, 0x03, 0x01, 0x29, 0x02 };
 
-        Address tramp1 = 0, tramp2 = 0, tramp3 = 0, tramp4 = 0, tramp5 = 0, tramp7 = 0, tramp8 = 0, tramp9 = 0, tramp10 = 0, tramp11 = 0, tramp14 = 0, tramp15 = 0, tramp16 = 0, tramp17 = 0, tramp18 = 0, tramp19 = 0, tramp20 = 0, tramp21 = 0, tramp22 = 0;
+        Address tramp1 = 0, tramp2 = 0, tramp3 = 0, tramp4 = 0, tramp5 = 0, tramp7 = 0, tramp8 = 0, tramp9 = 0, tramp10 = 0, tramp11 = 0, tramp14 = 0, tramp15 = 0, tramp16 = 0, tramp17 = 0, tramp18 = 0, tramp19 = 0, tramp20 = 0, tramp21 = 0, tramp22 = 0, tramp23 = 0, tramp24 = 0;
+        bool adChained = false;
         const bool ok1 = InstallInlineHook(Rva::IsBundleLoaded, reinterpret_cast<void*>(&Hooked_IsBundleLoaded), 10, kIsBundlePrefix, sizeof(kIsBundlePrefix), g_isBundleLoadedHook, tramp1);
         g_origIsBundleLoaded = reinterpret_cast<IsBundleLoadedFn>(tramp1);
 
@@ -4448,10 +5732,18 @@ namespace
         const bool ok22 = InstallInlineHook(Rva::IsDialogSuppressed, reinterpret_cast<void*>(&Hooked_IsDialogSuppressed), 15, kIsDialogSuppressedPrefix, sizeof(kIsDialogSuppressedPrefix), g_isDialogSuppressedHook, tramp22);
         g_origIsDialogSuppressed = reinterpret_cast<IsDialogSuppressedFn>(tramp22);
 
+        const bool ok23 = InstallInlineHook(Rva::LookupLocalizedString, reinterpret_cast<void*>(&Hooked_LookupLocalizedString), 9, kLookupLocStrPrefix, sizeof(kLookupLocStrPrefix), g_lookupLocStrHook, tramp23);
+        (void)tramp23; // Detour calls LocMgr->vtbl[9] directly (no RIP-rel execution in trampoline!)
+
+        const bool ok24 = InstallInlineHookChainSafe(Rva::ApplyDamageInternal, reinterpret_cast<void*>(&Hooked_ApplyDamageInternal), 15, kApplyDamagePrefix, sizeof(kApplyDamagePrefix), g_applyDamageHook, tramp24, adChained);
+        g_origApplyDamageInternal = reinterpret_cast<ApplyDamageInternalFn>(tramp24);
+
         g_runtimeHooksReady.store(true, std::memory_order_release);
         ModLoader::LogAPI::GetSingleton()->Log(
-            "Captain Forms v0.10.10 Clean: hooks IsBundle=%d SpawnGate=%d GateIn=%d SpnJob=%d Exec=%d Queue=%d Summon=%d SpawnFM=%d AllyShield=%d PlayerUpd=%d PlayerTick=%d SetMount=%d SpawnMount=%d AudioMute=%d AudEnt=%d AudEvt9=%d AudLua=%d EvalDlg=%d SupDlg=%d (friendlyAligns=%zu, bossBundles=%zu, bossTypes=%zu, voCache=%zu, dlgCache=%zu, wkShwdn=%zu, isildurShwdn=%zu, suladanShwdn=%zu, helmShwdn=%zu, sistersShwdn=%zu, balrogShwdn=%zu)",
-            ok1 ? 1 : 0, ok2 ? 1 : 0, ok11 ? 1 : 0, ok14 ? 1 : 0, ok3 ? 1 : 0, ok4 ? 1 : 0, ok5 ? 1 : 0, ok7 ? 1 : 0, ok8 ? 1 : 0, ok9 ? 1 : 0, ok10 ? 1 : 0, ok15 ? 1 : 0, ok16 ? 1 : 0, ok17 ? 1 : 0, ok18 ? 1 : 0, ok19 ? 1 : 0, ok20 ? 1 : 0, ok21 ? 1 : 0, ok22 ? 1 : 0,
+            "Captain Forms v0.14.20: hooks[1/2] IsB=%d SG=%d GI=%d SJ=%d Ex=%d Q=%d Sum=%d SFM=%d AS=%d PU=%d PT=%d SM=%d SpM=%d AM=%d AE=%d AE9=%d AL=%d ED=%d SD=%d LS=%d AD=%d",
+            ok1 ? 1 : 0, ok2 ? 1 : 0, ok11 ? 1 : 0, ok14 ? 1 : 0, ok3 ? 1 : 0, ok4 ? 1 : 0, ok5 ? 1 : 0, ok7 ? 1 : 0, ok8 ? 1 : 0, ok9 ? 1 : 0, ok10 ? 1 : 0, ok15 ? 1 : 0, ok16 ? 1 : 0, ok17 ? 1 : 0, ok18 ? 1 : 0, ok19 ? 1 : 0, ok20 ? 1 : 0, ok21 ? 1 : 0, ok22 ? 1 : 0, ok23 ? 1 : 0, ok24 ? (adChained ? 2 : 1) : 0);
+        CF_LOG_VERBOSE(
+            "Captain Forms v0.14.20: hooks[2/2] align=%zu bndl=%zu type=%zu vo=%zu dlg=%zu shwdn[WK=%zu IS=%zu SUL=%zu HM=%zu SIS=%zu BG=%zu SRN=%zu ANN=%zu BAR=%zu]",
             g_fastFriendlyAlignCount,
             g_tgRecords.whitelistedBossBundles.size(),
             g_tgRecords.whitelistedBossCharTypes.size(),
@@ -4462,12 +5754,17 @@ namespace
             g_suladanShowdownDlgCount,
             g_helmShowdownDlgCount,
             g_sistersShowdownDlgCount,
-            g_balrogShowdownDlgCount);
+            g_balrogShowdownDlgCount,
+            g_sauronShowdownDlgCount,
+            g_annatarShowdownDlgCount,
+            g_baranorShowdownDlgCount);
     }
 
     void RestoreRuntimeHooks()
     {
         g_runtimeHooksReady.store(false, std::memory_order_release);
+        RestoreInlineHook(g_applyDamageHook);
+        RestoreInlineHook(g_lookupLocStrHook);
         RestoreInlineHook(g_isDialogSuppressedHook);
         RestoreInlineHook(g_evalDialogEventHook);
         RestoreInlineHook(g_dispatchAudioKeyLuaHook);
@@ -4487,6 +5784,7 @@ namespace
         RestoreInlineHook(g_spawnGateInnerHook);
         RestoreInlineHook(g_spawnGateHook);
         RestoreInlineHook(g_isBundleLoadedHook);
+        g_origApplyDamageInternal = nullptr;
         g_origIsDialogSuppressed = nullptr;
         g_origEvalDialogEvent = nullptr;
         g_origDispatchAudioKeyLua = nullptr;
@@ -4708,6 +6006,8 @@ namespace
         g_tgRecords.itemIAmNazgulGeneric = FindRecordExact(g_items, "I_Am_Nazgul_Generic");
         g_tgRecords.pickerTwinMount = FindRecordExact(g_traitPickers, "PickerDLC3_Nazgul_2_Mount");
         g_tgRecords.charTypeNazgul = FindRecordExact(g_combatCharTypes, "AI_Nazgul");
+        g_tgRecords.charTypeBaranor = FindRecordExact(g_combatCharTypes, "Gondorian");
+        g_tgRecords.aiCharTypeBaranor = FindRecordExact(g_aiCharTypes, "Family_Hallas");
         g_tgRecords.aiTplTwin2 = FindRecordExact(g_aiTemplates, "Nazgul_Twin_2");
         g_sickleChainDyn.Reset(g_tgRecords.equipSickleChain, g_tgRecords.dynBundleSickleChain);
 
@@ -4733,7 +6033,133 @@ namespace
             g_tgRecords.dynBundleHelmHammer = reinterpret_cast<Address>(fnGetByName("Nazgul_1HB_WarHammer"));
         g_tgRecords.itemHelmHammer = FindRecordExact(g_items, "Nazgul_1HB_WarHammer");
         g_tgRecords.itemIAmHelm = FindRecordExact(g_items, "I_Am_Nazgul_Hammerhand");
-        static const char* kVoiceKeyNames[10] = {
+
+        // Sauron (War Form ONLY - Stage 1: Spawn/Model/Preload/Menu F8; NEVER Sauron_FairForm!)
+        g_tgRecords.charSauronWar = FindRecordExact(g_classes, "Sauron_WarForm");
+        g_tgRecords.treeSauronWar = FindRecordExact(g_combatTrees, "AI_Sauron_WarForm");
+        g_tgRecords.persSauronWar = g_tgRecords.persSilent;
+        g_tgRecords.roleSauronWar = FindRecordExact(g_roles, "Role_Banished");
+        if (!g_tgRecords.roleSauronWar)
+            g_tgRecords.roleSauronWar = g_tgRecords.roleEmpty;
+        g_tgRecords.equipSauronMace = FindRecordExact(g_weaponData, "Sauron_1HB_FlangedMace");
+        g_tgRecords.dynBundleSauronMace = FindRecordExact(g_dynBundles, "Sauron_1HB_FlangedMace");
+        if (!g_tgRecords.dynBundleSauronMace && fnGetByName)
+            g_tgRecords.dynBundleSauronMace = reinterpret_cast<Address>(fnGetByName("Sauron_1HB_FlangedMace"));
+        g_tgRecords.itemSauronMace = FindRecordExact(g_items, "Nazgul_Melee_Mace_SauronWar");
+        g_tgRecords.itemIAmSauronWar = FindRecordExact(g_items, "I_Am_Nazgul_Sauron_War");
+
+        // Annatar (Sauron_FairForm - Etapa 1: Spawn/Model/Preload/Menu F8/Combat/Anti-A-pose)
+        g_tgRecords.charAnnatar = FindRecordExact(g_classes, "Sauron_FairForm");
+        g_tgRecords.treeAnnatar = FindRecordExact(g_combatTrees, "AI_Sauron_FairForm");
+        g_tgRecords.persAnnatar = g_tgRecords.persSilent;
+        g_tgRecords.roleAnnatar = FindRecordExact(g_roles, "Role_Auditor");
+        if (!g_tgRecords.roleAnnatar)
+            g_tgRecords.roleAnnatar = g_tgRecords.roleEmpty;
+        g_tgRecords.itemAnnatarSword = FindRecordExact(g_items, "Sauron_1HS_ElvenSwordT3");
+        g_tgRecords.itemAnnatarHair = FindRecordExact(g_items, "Sauron_FairForm_Hair");
+        g_tgRecords.equipAnnatarSword = FindRecordExact(g_weaponData, "Sauron_1HS_ElvenSwordT3");
+        g_tgRecords.armorAnnatarHair = FindRecordExact(g_armorData, "AD_Sauron_FairForm_Hair");
+        g_tgRecords.itemIAmAnnatar = FindRecordExact(g_items, "I_Am_Nazgul_Sauron_Fair");
+
+        // Baranor (Stage 1: Gondorian_Baranor [0x851000A5], 95-bone human NPC, cloned tree/ct/hp/role)
+        g_tgRecords.charBaranor = FindRecordExact(g_classes, "Gondorian_Baranor");
+        g_tgRecords.treeBaranor = FindRecordExact(g_combatTrees, "_Base_AI_Gondorian_Named");
+        if (!g_tgRecords.treeBaranor)
+            g_tgRecords.treeBaranor = FindRecordExact(g_combatTrees, "AI_Gondorian_Baranor");
+        g_tgRecords.persBaranor = g_tgRecords.persSilent;
+        g_tgRecords.roleBaranor = FindRecordExact(g_roles, "Role_Unkillable_Merc");
+        if (!g_tgRecords.roleBaranor)
+            g_tgRecords.roleBaranor = g_tgRecords.roleEmpty;
+        g_tgRecords.itemBaranorSword = FindRecordExact(g_items, "Gondorian_1HS_CaptainSword");
+        g_tgRecords.baranorExtraItemCount = 0;
+        static const char* kBaranorExtraItemNames[] = {
+            "CounterBlock_1",
+            "CounterBlock_2",
+            "Item_Immune_Fire",
+            "Item_Immune_Poison",
+            "Item_Immune_Ranged",
+            "Item_Immune_GrabKnockdown",
+            "Item_Immune_Beast",
+            "Item_Immune_Curse",
+            "Item_Immune_Frost",
+            "Item_Immune_Stealth",
+            "GP_Fake_Barrows_Pickup_02", // v92/v93 cloned ally-safe Fire Grenade item [0x6E400011]
+            "Item_Resistant_Combat",     // v101 Super Armor parity with WK/Annatar/Sauron_WF [0x6E40078F]
+            "Unbreakable",               // v101 prevents Broken/Domination loop [0x6E400AB9]
+        };
+        for (const char* iname : kBaranorExtraItemNames)
+        {
+            const Address irec = FindRecordExact(g_items, iname);
+            if (irec && g_tgRecords.baranorExtraItemCount < g_tgRecords.baranorExtraItems.size())
+                g_tgRecords.baranorExtraItems[g_tgRecords.baranorExtraItemCount++] = irec;
+        }
+        g_tgRecords.tribeGondor = FindRecordExact(g_tribes, "TribeDef_Gondor");
+        if (!g_tgRecords.tribeGondor)
+            g_tgRecords.tribeGondor = g_tgRecords.tribeSauron;
+
+        // Idril (#10: Gondorian_Idril [0x851000AA], 90-bone idril_base.skel, agile 16 AI_Idril_* attacks + Fire Bomb)
+        g_tgRecords.charIdril = FindRecordExact(g_classes, "Gondorian_Idril");
+        g_tgRecords.treeIdril = FindRecordExact(g_combatTrees, "AI_Gondorian_Idril");
+        g_tgRecords.persIdril = g_tgRecords.persSilent;
+        g_tgRecords.roleIdril = FindRecordExact(g_roles, "Role_GoldPathAct1_Goroth");
+        if (!g_tgRecords.roleIdril)
+            g_tgRecords.roleIdril = g_tgRecords.roleEmpty;
+        g_tgRecords.itemIdrilSword = FindRecordExact(g_items, "Gondorian_1HS_Longsword");
+        g_tgRecords.itemIdrilHair = FindRecordExact(g_items, "Idril_Hair");
+        g_tgRecords.itemIdrilInfBleed = FindRecordExact(g_items, "Item_InfiniteBleedOut");
+        g_tgRecords.idrilExtraItemCount = 0;
+        static const char* kIdrilExtraItemNames[] = {
+            "CounterBlock_1",
+            "CounterBlock_2",
+            "Item_Immune_Fire",
+            "Item_Immune_Poison",
+            "Item_Immune_Ranged",
+            "Item_Immune_GrabKnockdown",
+            "Item_Immune_Beast",
+            "Item_Immune_Curse",
+            "Item_Immune_Frost",
+            "Item_Immune_Stealth",
+            "Item_Resistant_Combat",
+            "Unbreakable",
+        };
+        for (const char* iname : kIdrilExtraItemNames)
+        {
+            const Address irec = FindRecordExact(g_items, iname);
+            if (irec && g_tgRecords.idrilExtraItemCount < g_tgRecords.idrilExtraItems.size())
+                g_tgRecords.idrilExtraItems[g_tgRecords.idrilExtraItemCount++] = irec;
+        }
+        // Castamir (#11: Gondorian_Castamir [0x85100016], 95-bone castamir.embb, 135k HP Tank Commander)
+        g_tgRecords.charCastamir = FindRecordExact(g_classes, "Gondorian_Castamir");
+        g_tgRecords.treeCastamir = FindRecordExact(g_combatTrees, "AI_Gondorian_Castamir");
+        g_tgRecords.persCastamir = g_tgRecords.persSilent;
+        g_tgRecords.roleCastamir = FindRecordExact(g_roles, "Role_GP_Orc3_Chief");
+        if (!g_tgRecords.roleCastamir)
+            g_tgRecords.roleCastamir = g_tgRecords.roleEmpty;
+        g_tgRecords.itemCastamirSword = FindRecordExact(g_items, "Gondorian_1HS_CaptainSword");
+        g_tgRecords.itemCastamirInfBleed = FindRecordExact(g_items, "Item_InfiniteBleedOut");
+        g_tgRecords.castamirExtraItemCount = 0;
+        static const char* kCastamirExtraItemNames[] = {
+            "CounterBlock_1",
+            "CounterBlock_2",
+            "Item_Immune_Fire",
+            "Item_Immune_Poison",
+            "Item_Immune_Ranged",
+            "Item_Immune_GrabKnockdown",
+            "Item_Immune_Beast",
+            "Item_Immune_Curse",
+            "Item_Immune_Frost",
+            "Item_Immune_Stealth",
+            "Item_Quirk_Fearless",
+            "Item_Resistant_Combat",
+            "Unbreakable",
+        };
+        for (const char* cname : kCastamirExtraItemNames)
+        {
+            const Address crec = FindRecordExact(g_items, cname);
+            if (crec && g_tgRecords.castamirExtraItemCount < g_tgRecords.castamirExtraItems.size())
+                g_tgRecords.castamirExtraItems[g_tgRecords.castamirExtraItemCount++] = crec;
+        }
+        static const char* kVoiceKeyNames[15] = {
             "dx_Ca03_070d_BalrogCombat",
             "char_bip_amb_hoe",
             "dx_Bl04_049_IsuldurCombat",
@@ -4744,9 +6170,14 @@ namespace
             "dx_BlS03_010_NazgulIntro",
             "dx_Bl03_040_HelmCombat",
             "dx_Ca03_040b_BalrogCombat",
+            "dx_Fi01_220g_SauronWarFormCbt",
+            "wld_fire_lantern_day", // v88: Annatar exclusive AudioHook.Key [0xA6E00008]
+            "dx_b_sbx_Mark_D3REa_Galadriel_01_d3", // v99: Baranor exclusive Option B AudioHook.Key [0xA6E0000D]
+            "cbt_sync_stab_dry", // v104: Idril exclusive Option B AudioHook.Key [0xA6E00014]
+            "dx_D3FMP_020a_010_ws1", // v109: Castamir exclusive Option B AudioHook.Key [0xA6E00018]
         };
-        static const std::int8_t kVoiceKeyOwners[10] = { 0, 1, 2, 3, 4, 5, 2, 6, 5, 0 };
-        for (int i = 0; i < 10; ++i)
+        static const std::int8_t kVoiceKeyOwners[15] = { 0, 1, 2, 3, 4, 5, 2, 99, 5, 0, 6, 7, 8, 9, 10 };
+        for (int i = 0; i < 15; ++i)
         {
             g_tgRecords.bossVoiceKeys[i] = (kVoiceKeyNames[i][0] != '\0') ? FindRecordExact(g_audioHookKeys, kVoiceKeyNames[i]) : 0;
             g_tgRecords.bossVoiceKeyOwner[i] = kVoiceKeyOwners[i];
@@ -4755,7 +6186,7 @@ namespace
         g_bossDlgEvents.clear();
         auto addDlgEvent = [](Address ptr, std::int8_t owner)
         {
-            if (ptr && owner >= 0 && owner < 6)
+            if (ptr && owner >= 0 && owner < 11)
                 g_bossDlgEvents.push_back({ ptr, owner });
         };
         static const struct { const char* name; std::int8_t owner; } kModDlgEvents[] = {
@@ -4772,6 +6203,24 @@ namespace
             { "vx_OlogReactScared",              5 }, // HM online 0x8EB0009C
             { "dx_seq_ZonMinMor4001D_orc4",      5 }, // HM campaign 0x8EB002B7
             { "dx_Bl03_040_HelmCombat",          5 }, // HM vanilla 0x8EB02C13
+            { "dx_seq_ZonMinMor2001A_orc4",      6 }, // SRNWF online 0x8EB0040C (v82)
+            { "dx_Ra03_140_020_CaptainMulti2Br1",6 }, // SRNWF campaign 0x8EB00862 (v82)
+            { "dx_Fi01_220g_SauronWarFormCbt",   6 }, // SRNWF vanilla bucket 0x8EB00A63
+            { "dx_Fi01_220e_SauronTransform",    6 }, // SRNWF vanilla bucket 0x8EB0238C
+            { "dx_Fi01_220a_SauronCombat",       6 }, // SRNWF vanilla bucket 0x8EB04117
+            { "dx_Fi01_220f_020_Sauron",         6 }, // SRNWF standalone 0x8EB00BF9
+            { "dx_Fi01_220a_010_Sauron",         7 }, // ANN showdown trigger 0x8EB0360D (v88)
+            { "dx_Fi01_220a_020_Sauron",         6 },
+            { "dx_Fi01_220a_050_Sauron",         6 },
+            { "dx_Fi01_220a_060_Sauron",         6 },
+            { "dx_pr_sh_OriginRole188_NoBody",   7 }, // ANN online 0x8EB00A7D (v88)
+            { "dx_n_cbt_AbilityAgility_ALT",     7 }, // ANN campaign 0x8EB00C57 (v88)
+            { "dx_SotPIsland_SC_010_WarchiefShowdown", 8 }, // BAR Option B combat 0x8EB00218 (36 External.pck atoms, v102)
+            { "dx_pr_sh_NPCSavior_Baranor",      8 }, // BAR exclusive showdown 0x8EB01F02 (BKHD+RIFF in presentations_ptbr.arch06)
+            { "wld_felbeast_flyby",              9 }, // IDR Option B combat 0x8EB00D32 (11 curated PT-BR atoms, v104)
+            { "dx_pr_sh_NPCSavior_Idril",        9 }, // IDR exclusive showdown 0x8EB0000D (8 curated PT-BR atoms, v104)
+            { "dx_seq_ZonMinIth2003B_orc4",     10 }, // CAS Option B combat 0x8EB00E1C (7 GVM=1 PT-BR atoms, v109)
+            { "OLD_dx_BlS02_090_01EltarielRZ",  10 }, // CAS silent showdown 0x8EB00155 (v109)
         };
         for (const auto& entry : kModDlgEvents)
             addDlgEvent(FindRecordExact(g_dialogEvents, entry.name), entry.owner);
@@ -4976,6 +6425,98 @@ namespace
                     g_balrogShowdownDlgPool[g_balrogShowdownDlgCount++] = ptr;
             }
         }
+        // v0.11.4-dev: Explicitly register Sauron (War Form) Showdown trigger + 12 curated PT-BR lines for F8 Mute (owner=6, no bypass).
+        g_dlgSauronShowdownTrigger = FindRecordExact(g_dialogEvents, "dx_Fi01_220a_030_Sauron");
+        addDlgEvent(g_dlgSauronShowdownTrigger, 6);
+        g_sauronShowdownDlgPool.fill(0);
+        g_sauronShowdownBag.fill(0);
+        g_sauronShowdownBagPos = 0;
+        g_sauronShowdownLastIdx.store(-1, std::memory_order_relaxed);
+        g_sauronShowdownDlgCount = 0;
+        static const char* kSauronShowdownDlgNames[12] = {
+            "dx_Fi01_220g_010_Sauron",
+            "dx_Fi01_220g_020_Sauron",
+            "dx_Fi01_220g_030_Sauron",
+            "dx_Fi01_220g_040_Sauron",
+            "dx_Fi01_220g_050_Sauron",
+            "dx_Fi01_220g_060_Sauron",
+            "dx_Fi01_220e_010_Sauron",
+            "dx_Fi01_220e_020_Sauron",
+            "dx_Fi01_220e_030_Sauron",
+            "dx_Fi01_220f_020_Sauron",
+            "dx_Fi01_220a_040_Sauron",
+            "dx_Fi01_220a_070_Sauron",
+        };
+        for (const char* nm : kSauronShowdownDlgNames)
+        {
+            const Address ptr = FindRecordExact(g_dialogEvents, nm);
+            if (ptr)
+            {
+                addDlgEvent(ptr, 6);
+                if (g_sauronShowdownDlgCount < g_sauronShowdownDlgPool.size())
+                    g_sauronShowdownDlgPool[g_sauronShowdownDlgCount++] = ptr;
+            }
+        }
+        // v0.12.2-dev: Annatar (Fair Form) Showdown trigger (dx_Fi01_220a_010_Sauron [0x8EB0360D]) + 12 remaining PT-BR lines.
+        g_dlgAnnatarShowdownTrigger = FindRecordExact(g_dialogEvents, "dx_Fi01_220a_010_Sauron");
+        addDlgEvent(g_dlgAnnatarShowdownTrigger, 7);
+        g_annatarShowdownDlgPool.fill(0);
+        g_annatarShowdownBag.fill(0);
+        g_annatarShowdownBagPos = 0;
+        g_annatarShowdownLastIdx.store(-1, std::memory_order_relaxed);
+        g_annatarShowdownDlgCount = 0;
+        static const char* kAnnatarShowdownDlgNames[12] = {
+            "dx_Fi01_220a_020_Sauron",
+            "dx_Fi01_220a_030_Sauron",
+            "dx_Fi01_220a_040_Sauron",
+            "dx_Fi01_220a_050_Sauron",
+            "dx_Fi01_220a_060_Sauron",
+            "dx_Fi01_220a_070_Sauron",
+            "dx_Fi01_220e_010_Sauron",
+            "dx_Fi01_220e_020_Sauron",
+            "dx_Fi01_220e_030_Sauron",
+            "dx_Fi01_220f_020_Sauron",
+            "dx_Fi01_220g_040_Sauron",
+            "dx_Fi01_220g_050_Sauron",
+        };
+        for (const char* nm : kAnnatarShowdownDlgNames)
+        {
+            const Address ptr = FindRecordExact(g_dialogEvents, nm);
+            if (ptr)
+            {
+                if (g_annatarShowdownDlgCount < g_annatarShowdownDlgPool.size())
+                    g_annatarShowdownDlgPool[g_annatarShowdownDlgCount++] = ptr;
+            }
+        }
+        // v0.14.12-dev: Baranor Showdown/Fight Pit exclusively uses dx_pr_sh_NPCSavior_Baranor [0x8EB01F02] (6 BKHD+RIFF lines).
+        g_dlgBaranorShowdownTrigger = FindRecordExact(g_dialogEvents, "dx_pr_sh_NPCSavior_Baranor");
+        addDlgEvent(g_dlgBaranorShowdownTrigger, 8);
+        g_baranorShowdownDlgPool.fill(0);
+        g_baranorShowdownBag.fill(0);
+        g_baranorShowdownBagPos = 0;
+        g_baranorShowdownLastIdx.store(-1, std::memory_order_relaxed);
+        g_lastBaranorShowdownMs.store(0, std::memory_order_relaxed);
+        g_baranorShowdownDlgCount = 0;
+        static const char* kBaranorShowdownDlgNames[1] = {
+            "dx_pr_sh_NPCSavior_Baranor",
+        };
+        for (const char* nm : kBaranorShowdownDlgNames)
+        {
+            const Address ptr = FindRecordExact(g_dialogEvents, nm);
+            if (ptr)
+            {
+                addDlgEvent(ptr, 8);
+                if (g_baranorShowdownDlgCount < g_baranorShowdownDlgPool.size())
+                    g_baranorShowdownDlgPool[g_baranorShowdownDlgCount++] = ptr;
+            }
+        }
+        g_dlgIdrilShowdownTrigger = FindRecordExact(g_dialogEvents, "dx_pr_sh_NPCSavior_Idril");
+        g_lastIdrilShowdownMs.store(0, std::memory_order_relaxed);
+        addDlgEvent(g_dlgIdrilShowdownTrigger, 9);
+        g_dlgCastamirShowdownTrigger = FindRecordExact(g_dialogEvents, "OLD_dx_BlS02_090_01EltarielRZ");
+        g_lastCastamirShowdownMs.store(0, std::memory_order_relaxed);
+        g_castamirPitIntroOneShotPending.store(false, std::memory_order_relaxed);
+        addDlgEvent(g_dlgCastamirShowdownTrigger, 10);
         std::sort(g_bossDlgEvents.begin(), g_bossDlgEvents.end(),
             [](const std::pair<Address, std::int8_t>& a, const std::pair<Address, std::int8_t>& b) {
                 return a.first < b.first;
@@ -5012,6 +6553,7 @@ namespace
         }
         g_tgRecords.charTypeFellBeast = FindRecordExact(g_combatCharTypes, "AI_FellBeast");
         g_tgRecords.charTypeBalrog = FindRecordExact(g_combatCharTypes, "AI_Balrog");
+        g_tgRecords.alignPlayer = FindRecordExact(g_alignments, "Player");
         g_tgRecords.alignPlayerFollowerBeast = FindRecordExact(g_alignments, "PlayerFollower_Beast");
         g_tgRecords.alignBuddyFollowerBeast = FindRecordExact(g_alignments, "BuddyFollower_Beast");
         g_tgRecords.alignDuelistA = FindRecordExact(g_alignments, "Duelist_A");
@@ -5047,6 +6589,7 @@ namespace
         std::sort(g_voiceKeyCache.begin(), g_voiceKeyCache.end());
         g_voiceKeyCache.erase(std::unique(g_voiceKeyCache.begin(), g_voiceKeyCache.end()), g_voiceKeyCache.end());
         g_helmHammerDyn.Reset(g_tgRecords.equipHelmHammer, g_tgRecords.dynBundleHelmHammer);
+        g_sauronMaceDyn.Reset(g_tgRecords.equipSauronMace, g_tgRecords.dynBundleSauronMace);
 
         const char* kBossCharTypeNames[] = {
             "AI_Balrog",
@@ -5065,7 +6608,7 @@ namespace
             "Balrog_C2010_DD",
             "Sauron",
             "Sauron_WarForm",
-            "Annatar",
+            "Sauron_FairForm",
             "WitchKing",
             "WitchKing_Boss",
             "Nazgul_Isildur",
@@ -5073,6 +6616,9 @@ namespace
             "Nazgul_Twin_2",
             "Nazgul_ArPharazon",
             "Nazgul_Hammerhand",
+            "Gondorian_Baranor",
+            "Gondorian_Idril",
+            "Gondorian_Castamir",
         };
         for (const char* mname : kBossModelNames)
         {
@@ -5097,6 +6643,16 @@ namespace
                     g_tgRecords.bundleSuladan = brec;
                 if (mrec == g_tgRecords.charHelm)
                     g_tgRecords.bundleHelm = brec;
+                if (mrec == g_tgRecords.charSauronWar)
+                    g_tgRecords.bundleSauronWar = brec;
+                if (mrec == g_tgRecords.charAnnatar)
+                    g_tgRecords.bundleAnnatar = brec;
+                if (mrec == g_tgRecords.charBaranor)
+                    g_tgRecords.bundleBaranor = brec;
+                if (mrec == g_tgRecords.charIdril)
+                    g_tgRecords.bundleIdril = brec;
+                if (mrec == g_tgRecords.charCastamir)
+                    g_tgRecords.bundleCastamir = brec;
             }
         }
 
@@ -5132,6 +6688,16 @@ namespace
             g_tgRecords.treeSuladan && g_tgRecords.persSuladan;
         g_tgRecords.helmReady = baseReady && g_tgRecords.charHelm &&
             g_tgRecords.treeHelm && g_tgRecords.persHelm;
+        g_tgRecords.sauronWarReady = baseReady && g_tgRecords.charSauronWar &&
+            g_tgRecords.treeSauronWar && g_tgRecords.persSauronWar;
+        g_tgRecords.annatarReady = baseReady && g_tgRecords.charAnnatar &&
+            g_tgRecords.treeAnnatar && g_tgRecords.persAnnatar;
+        g_tgRecords.baranorReady = baseReady && g_tgRecords.charBaranor &&
+            g_tgRecords.treeBaranor && g_tgRecords.persBaranor;
+        g_tgRecords.idrilReady = baseReady && g_tgRecords.charIdril &&
+            g_tgRecords.treeIdril && g_tgRecords.persIdril;
+        g_tgRecords.castamirReady = baseReady && g_tgRecords.charCastamir &&
+            g_tgRecords.treeCastamir && g_tgRecords.persCastamir;
         g_tgRecords.ready = g_tgRecords.tarGorothReady;
 
         g_fastBossBundleCount = 0;
@@ -5336,6 +6902,8 @@ namespace
             fnSetPersonality(reinterpret_cast<void*>(fm), reinterpret_cast<void*>(personalityRec));
         if (roleRec)
             fnSetRoleCore(reinterpret_cast<void*>(fm), reinterpret_cast<void*>(roleRec));
+        // Clear previous role (FM+0x320) saved by SetRoleCore (0x1BC6487) so old Orc suffix never leaks on Fight Pit plaque
+        WriteProtected<Address>(fm + FmOffset::PrevRoleRecord, 0);
         if (nameHash != 0)
             fnSetName(reinterpret_cast<void*>(fm), nameHash);
 
@@ -5453,7 +7021,7 @@ namespace
     {
         HMODULE game = nullptr;
         Settings::ReadSettings();
-        ModLoader::LogAPI::GetSingleton()->Log("Captain Forms v0.10.10 carregado (hotkey=%s); aguardando o jogo.", Settings::GetHotkeyLabel());
+        ModLoader::LogAPI::GetSingleton()->Log("Captain Forms v0.14.20 carregado (hotkey=%s); aguardando o jogo.", Settings::GetHotkeyLabel());
         ModLoader::MenuAPI::GetSingleton()->RegisterMenuEntry(Menu::ShowSettings, Settings::SetDefaultSettings, Settings::SaveSettings, "Captains");
         ModLoader::MenuAPI::GetSingleton()->RegisterDrawCallEntry(Menu::DrawOverlay);
 
@@ -5519,8 +7087,10 @@ namespace
         if (!g_running)
             return;
 
+        ReadCatalog(database, "Inventory/ArmorData", g_armorData);
         ReadCatalog(database, "DynamicResource/BundleDefinition", g_dynBundles);
         ReadCatalog(database, "Combat/CharacterType", g_combatCharTypes);
+        ReadCatalog(database, "AI/CharacterTypes", g_aiCharTypes);
         ReadCatalog(database, "Character/Alignments", g_alignments);
         ReadCatalog(database, "AI/Templates", g_aiTemplates);
         g_voiceCatMatchedName.clear();
@@ -5531,27 +7101,32 @@ namespace
         ResolveTarGorothRecords();
         Mod::SyncVoiceMuteFlags();
         InstallRuntimeHooks();
-        if (g_tgRecords.tarGorothReady && g_tgRecords.witchKingReady && g_tgRecords.isildurReady && g_tgRecords.sistersReady && g_tgRecords.suladanReady && g_tgRecords.helmReady)
-            g_status = "Ready! Choose Tar-Goroth, Witch-king, Isildur, Sisters, Suladan or Helm and convert.";
-        else if (g_tgRecords.tarGorothReady || g_tgRecords.witchKingReady || g_tgRecords.isildurReady || g_tgRecords.sistersReady || g_tgRecords.suladanReady || g_tgRecords.helmReady)
+        if (g_tgRecords.tarGorothReady && g_tgRecords.witchKingReady && g_tgRecords.isildurReady && g_tgRecords.sistersReady && g_tgRecords.suladanReady && g_tgRecords.helmReady && g_tgRecords.sauronWarReady && g_tgRecords.annatarReady && g_tgRecords.baranorReady && g_tgRecords.idrilReady && g_tgRecords.castamirReady)
+            g_status = "Ready! Choose Tar-Goroth, Witch-king, Isildur, Sisters, Suladan, Helm, Sauron (War Form), Annatar, Baranor, Idril or Castamir and convert.";
+        else if (g_tgRecords.tarGorothReady || g_tgRecords.witchKingReady || g_tgRecords.isildurReady || g_tgRecords.sistersReady || g_tgRecords.suladanReady || g_tgRecords.helmReady || g_tgRecords.sauronWarReady || g_tgRecords.annatarReady || g_tgRecords.baranorReady || g_tgRecords.idrilReady || g_tgRecords.castamirReady)
             g_status = "Partially ready! Check the loaded records.";
         else
             g_status = "Catalogs loaded, but Boss records were not found.";
 
         CF_LOG_VERBOSE(
-            "Captain Forms v0.10.10: VoiceKeys[BG=0x%llx WK=0x%llx IS=0x%llx SIS=0x%llx SUL=0x%llx HM=0x%llx +4dx=0x%llx/0x%llx/0x%llx/0x%llx] cat='%s' count=%zu | DlgCat='%s' total=%zu bossDlg=%zu wkShwdn=%zu isildurShwdn=%zu suladanShwdn=%zu helmShwdn=%zu sistersShwdn=%zu balrogShwdn=%zu MuteAll=%d | Aligns[PFB=0x%llx BFB=0x%llx DA=0x%llx DB=0x%llx DC=0x%llx] FBType=0x%llx",
+            "Captain Forms v0.14.20: VoiceKeys[BG=0x%llx WK=0x%llx IS=0x%llx SIS=0x%llx SUL=0x%llx HM=0x%llx SRN=0x%llx ANN=0x%llx BAR=0x%llx +4dx=0x%llx/0x%llx/0x%llx/0x%llx] cat='%s' count=%zu",
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[0]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[1]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[2]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[3]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[4]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[5]),
+            static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[10]),
+            static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[11]),
+            static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[12]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[6]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[7]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[8]),
             static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[9]),
             g_voiceCatMatchedName.c_str(),
-            g_audioHookKeys.size(),
+            g_audioHookKeys.size());
+        CF_LOG_VERBOSE(
+            "Captain Forms v0.14.20: DlgCat='%s' total=%zu bossDlg=%zu shwdn[WK=%zu IS=%zu SUL=%zu HM=%zu SIS=%zu BG=%zu SRN=%zu ANN=%zu BAR=%zu] MuteAll=%d | Aligns[PFB=0x%llx BFB=0x%llx DA=0x%llx DB=0x%llx DC=0x%llx] FBType=0x%llx",
             g_dlgCatMatchedName.c_str(),
             g_dialogEvents.size(),
             g_bossDlgEvents.size(),
@@ -5561,6 +7136,9 @@ namespace
             g_helmShowdownDlgCount,
             g_sistersShowdownDlgCount,
             g_balrogShowdownDlgCount,
+            g_sauronShowdownDlgCount,
+            g_annatarShowdownDlgCount,
+            g_baranorShowdownDlgCount,
             Settings::muteAllBossVoices ? 1 : 0,
             static_cast<unsigned long long>(g_tgRecords.alignPlayerFollowerBeast),
             static_cast<unsigned long long>(g_tgRecords.alignBuddyFollowerBeast),
@@ -5569,7 +7147,59 @@ namespace
             static_cast<unsigned long long>(g_tgRecords.alignDuelistC),
             static_cast<unsigned long long>(g_tgRecords.charTypeFellBeast));
         CF_LOG_VERBOSE(
-            "Captain Forms v0.10.10: %s (TG=%d WK=%d IS=%d SIS=%d SUL=%d HM=%d Imm=%zu | Balrog=0x%llx Whip=0x%llx | WK=0x%llx WKMace=0x%llx | IS=0x%llx ISSword=0x%llx | SIS=0x%llx Sickle=0x%llx | SUL=0x%llx SulSword=0x%llx | HM=0x%llx HelmHammer=0x%llx RoleSis=0x%llx MountPk=0x%llx AiTwin2=0x%llx TribeWK=0x%llx)",
+            "Captain Forms v0.14.20: [SAURON-WF] ready=%d char=0x%llx tree=0x%llx bundle=0x%llx equipMace=0x%llx dynMace=0x%llx itemMace=0x%llx itemIAm=0x%llx pers=0x%llx role=0x%llx tribe=0x%llx",
+            g_tgRecords.sauronWarReady ? 1 : 0,
+            static_cast<unsigned long long>(g_tgRecords.charSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.treeSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.bundleSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.equipSauronMace),
+            static_cast<unsigned long long>(g_tgRecords.dynBundleSauronMace),
+            static_cast<unsigned long long>(g_tgRecords.itemSauronMace),
+            static_cast<unsigned long long>(g_tgRecords.itemIAmSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.persSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.roleSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.tribeSauron));
+        CF_LOG_VERBOSE(
+            "Captain Forms v0.14.20: [ANNATAR] ready=%d char=0x%llx tree=0x%llx bundle=0x%llx itemSword=0x%llx itemHair=0x%llx equipSword=0x%llx armorHair=0x%llx itemIAm=0x%llx pers=0x%llx role=0x%llx tribe=0x%llx",
+            g_tgRecords.annatarReady ? 1 : 0,
+            static_cast<unsigned long long>(g_tgRecords.charAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.treeAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.bundleAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.itemAnnatarSword),
+            static_cast<unsigned long long>(g_tgRecords.itemAnnatarHair),
+            static_cast<unsigned long long>(g_tgRecords.equipAnnatarSword),
+            static_cast<unsigned long long>(g_tgRecords.armorAnnatarHair),
+            static_cast<unsigned long long>(g_tgRecords.itemIAmAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.persAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.roleAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.tribeSauron));
+        CF_LOG_VERBOSE(
+            "Captain Forms v0.14.20: [BARANOR] ready=%d char=0x%llx cType=0x%llx aiCType=0x%llx tree=0x%llx bundle=0x%llx itemSword=0x%llx extra=%zu pers=0x%llx role=0x%llx tribe=0x%llx",
+            g_tgRecords.baranorReady ? 1 : 0,
+            static_cast<unsigned long long>(g_tgRecords.charBaranor),
+            static_cast<unsigned long long>(g_tgRecords.charTypeBaranor),
+            static_cast<unsigned long long>(g_tgRecords.aiCharTypeBaranor),
+            static_cast<unsigned long long>(g_tgRecords.treeBaranor),
+            static_cast<unsigned long long>(g_tgRecords.bundleBaranor),
+            static_cast<unsigned long long>(g_tgRecords.itemBaranorSword),
+            g_tgRecords.baranorExtraItemCount,
+            static_cast<unsigned long long>(g_tgRecords.persBaranor),
+            static_cast<unsigned long long>(g_tgRecords.roleBaranor),
+            static_cast<unsigned long long>(g_tgRecords.tribeGondor));
+        CF_LOG_VERBOSE(
+            "Captain Forms v0.14.20: [CASTAMIR] ready=%d char=0x%llx tree=0x%llx bundle=0x%llx itemSword=0x%llx extra=%zu pers=0x%llx role=0x%llx tribe=0x%llx voKey=0x%llx",
+            g_tgRecords.castamirReady ? 1 : 0,
+            static_cast<unsigned long long>(g_tgRecords.charCastamir),
+            static_cast<unsigned long long>(g_tgRecords.treeCastamir),
+            static_cast<unsigned long long>(g_tgRecords.bundleCastamir),
+            static_cast<unsigned long long>(g_tgRecords.itemCastamirSword),
+            g_tgRecords.castamirExtraItemCount,
+            static_cast<unsigned long long>(g_tgRecords.persCastamir),
+            static_cast<unsigned long long>(g_tgRecords.roleCastamir),
+            static_cast<unsigned long long>(g_tgRecords.tribeGondor),
+            static_cast<unsigned long long>(g_tgRecords.bossVoiceKeys[14]));
+        ModLoader::LogAPI::GetSingleton()->Log(
+            "Captain Forms v0.14.20: %s (TG=%d WK=%d IS=%d SIS=%d SUL=%d HM=%d SRNWF=%d ANN=%d BAR=%d IDR=%d CAS=%d Imm=%zu)",
             g_status.c_str(),
             g_tgRecords.tarGorothReady ? 1 : 0,
             g_tgRecords.witchKingReady ? 1 : 0,
@@ -5577,7 +7207,14 @@ namespace
             g_tgRecords.sistersReady ? 1 : 0,
             g_tgRecords.suladanReady ? 1 : 0,
             g_tgRecords.helmReady ? 1 : 0,
-            g_tgRecords.immunityPickers.size(),
+            g_tgRecords.sauronWarReady ? 1 : 0,
+            g_tgRecords.annatarReady ? 1 : 0,
+            g_tgRecords.baranorReady ? 1 : 0,
+            g_tgRecords.idrilReady ? 1 : 0,
+            g_tgRecords.castamirReady ? 1 : 0,
+            g_tgRecords.immunityPickers.size());
+        CF_LOG_VERBOSE(
+            "Captain Forms v0.14.20: Bundles BG=0x%llx/0x%llx WK=0x%llx/0x%llx IS=0x%llx/0x%llx SIS=0x%llx/0x%llx SUL=0x%llx/0x%llx HM=0x%llx/0x%llx CAS=0x%llx",
             static_cast<unsigned long long>(g_tgRecords.bundleBalrog),
             static_cast<unsigned long long>(g_tgRecords.dynBundleWhip),
             static_cast<unsigned long long>(g_tgRecords.bundleWitchKing),
@@ -5590,10 +7227,7 @@ namespace
             static_cast<unsigned long long>(g_tgRecords.dynBundleSulSword),
             static_cast<unsigned long long>(g_tgRecords.bundleHelm),
             static_cast<unsigned long long>(g_tgRecords.dynBundleHelmHammer),
-            static_cast<unsigned long long>(g_tgRecords.roleSisters),
-            static_cast<unsigned long long>(g_tgRecords.pickerTwinMount),
-            static_cast<unsigned long long>(g_tgRecords.aiTplTwin2),
-            static_cast<unsigned long long>(g_tgRecords.tribeMystic));
+            static_cast<unsigned long long>(g_tgRecords.bundleCastamir));
     }
 }
 
@@ -5606,6 +7240,7 @@ namespace Mod
 
     void DisableMod()
     {
+        Menu::Shutdown();
         g_running = false;
         g_cachedBundleMgr.store(0, std::memory_order_relaxed);
         g_balrogBundleReady.store(false, std::memory_order_relaxed);
@@ -5614,6 +7249,11 @@ namespace Mod
         g_sistersBundleReady.store(false, std::memory_order_relaxed);
         g_suladanBundleReady.store(false, std::memory_order_relaxed);
         g_helmBundleReady.store(false, std::memory_order_relaxed);
+        g_sauronWarBundleReady.store(false, std::memory_order_relaxed);
+        g_annatarBundleReady.store(false, std::memory_order_relaxed);
+        g_baranorBundleReady.store(false, std::memory_order_relaxed);
+        g_idrilBundleReady.store(false, std::memory_order_relaxed);
+        g_castamirBundleReady.store(false, std::memory_order_relaxed);
         g_lastPreloadPollTick.store(0, std::memory_order_relaxed);
         g_weaponsPreloadDone.store(false, std::memory_order_relaxed);
         g_bundlePreloadDone.store(false, std::memory_order_relaxed);
@@ -5661,6 +7301,7 @@ namespace Mod
         g_sickleChainDyn.Reset(0, 0);
         g_sulSwordDyn.Reset(0, 0);
         g_helmHammerDyn.Reset(0, 0);
+        g_sauronMaceDyn.Reset(0, 0);
         RestoreRuntimeHooks();
         RestoreCaptainPointerHook();
     }
@@ -6467,6 +8108,88 @@ namespace Mod
                             anyBossSpawnedLive = true;
                         RegisterSpawnedBossEntity(spawned, fm, charRec);
                     }
+                    if (g_tgRecords.charSauronWar && charRec == g_tgRecords.charSauronWar)
+                    {
+                        static std::array<Address, 16> s_loggedSauronSeen{};
+                        static std::size_t s_loggedSauronSeenCount = 0;
+                        bool loggedBefore = false;
+                        for (std::size_t k = 0; k < s_loggedSauronSeenCount; ++k)
+                        {
+                            if (s_loggedSauronSeen[k] == fm) { loggedBefore = true; break; }
+                        }
+                        if (!loggedBefore && s_loggedSauronSeenCount < s_loggedSauronSeen.size())
+                        {
+                            s_loggedSauronSeen[s_loggedSauronSeenCount++] = fm;
+                            std::int32_t rawLvl = 0;
+                            TryReadDirectSafe(fm + FmOffset::MenaceLevel, rawLvl);
+                            bool hW = false, hM = false, hAny = false, hSrnMace = false;
+                            SummarizeFMInventory(fm, hW, hM, hAny, nullptr, nullptr, nullptr, nullptr, nullptr, &hSrnMace);
+                            CF_LOG_VERBOSE(
+                                "Captain Forms: [SAURON-WF-SEEN] fm=0x%llx lvl=%d flags=0x%llx row=0x%llx hasMace=%d spawned=0x%llx",
+                                static_cast<unsigned long long>(fm),
+                                static_cast<int>(rawLvl + 1),
+                                static_cast<unsigned long long>(flags508),
+                                static_cast<unsigned long long>(rowRec),
+                                hSrnMace ? 1 : 0,
+                                static_cast<unsigned long long>(spawned));
+                        }
+                    }
+                    if (g_tgRecords.charAnnatar && charRec == g_tgRecords.charAnnatar)
+                    {
+                        static std::array<Address, 16> s_loggedAnnSeen{};
+                        static std::size_t s_loggedAnnSeenCount = 0;
+                        bool loggedBefore = false;
+                        for (std::size_t k = 0; k < s_loggedAnnSeenCount; ++k)
+                        {
+                            if (s_loggedAnnSeen[k] == fm) { loggedBefore = true; break; }
+                        }
+                        if (!loggedBefore && s_loggedAnnSeenCount < s_loggedAnnSeen.size())
+                        {
+                            s_loggedAnnSeen[s_loggedAnnSeenCount++] = fm;
+                            std::int32_t rawLvl = 0;
+                            TryReadDirectSafe(fm + FmOffset::MenaceLevel, rawLvl);
+                            bool hasSw = false, hasHr = false;
+                            GetAnnatarEquippedFlags(fm, hasSw, hasHr);
+                            CF_LOG_VERBOSE(
+                                "Captain Forms: [ANNATAR-SEEN] fm=0x%llx lvl=%d flags=0x%llx row=0x%llx hasSword=%d hasHair=%d spawned=0x%llx",
+                                static_cast<unsigned long long>(fm),
+                                static_cast<int>(rawLvl + 1),
+                                static_cast<unsigned long long>(flags508),
+                                static_cast<unsigned long long>(rowRec),
+                                hasSw ? 1 : 0,
+                                hasHr ? 1 : 0,
+                                static_cast<unsigned long long>(spawned));
+                        }
+                    }
+                    if (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir)
+                    {
+                        static std::array<Address, 16> s_loggedCasSeen{};
+                        static std::size_t s_loggedCasSeenCount = 0;
+                        bool loggedBefore = false;
+                        for (std::size_t k = 0; k < s_loggedCasSeenCount; ++k)
+                        {
+                            if (s_loggedCasSeen[k] == fm) { loggedBefore = true; break; }
+                        }
+                        if (!loggedBefore && s_loggedCasSeenCount < s_loggedCasSeen.size())
+                        {
+                            s_loggedCasSeen[s_loggedCasSeenCount++] = fm;
+                            std::int32_t rawLvl = 0;
+                            Address casRoleRec = 0;
+                            TryReadDirectSafe(fm + FmOffset::MenaceLevel, rawLvl);
+                            TryReadDirectSafe(fm + FmOffset::RoleRecord, casRoleRec);
+                            auto fnGetBgSlotSeen = ResolveFn<std::int32_t(__fastcall*)(void*)>(Rva::GetBodyguardSlot);
+                            const std::int32_t casBgSlot = fnGetBgSlotSeen ? fnGetBgSlotSeen(reinterpret_cast<void*>(fm)) : -1;
+                            CF_LOG_VERBOSE(
+                                "Captain Forms: [CASTAMIR-SEEN] fm=0x%llx lvl=%d flags=0x%llx row=0x%llx role=0x%llx bgSlot=%d spawned=0x%llx",
+                                static_cast<unsigned long long>(fm),
+                                static_cast<int>(rawLvl + 1),
+                                static_cast<unsigned long long>(flags508),
+                                static_cast<unsigned long long>(rowRec),
+                                static_cast<unsigned long long>(casRoleRec),
+                                static_cast<int>(casBgSlot),
+                                static_cast<unsigned long long>(spawned));
+                        }
+                    }
                     if (!isDeadBit2 && !IsBossFmCleanFast(fm))
                     {
                         AutoRepairBossFmForSpawn(fm, "FactionScan");
@@ -6522,6 +8245,10 @@ namespace Mod
                         RequestBundleIfNeeded(mgr, g_tgRecords.bundleSuladan, 1000, "FactionScanSUL");
                     if ((anyWkFmFound || fullMultiFactionScan) && g_tgRecords.bundleHelm)
                         RequestBundleIfNeeded(mgr, g_tgRecords.bundleHelm, 1000, "FactionScanHM");
+                    if ((anyWkFmFound || fullMultiFactionScan) && g_tgRecords.bundleSauronWar)
+                        RequestBundleIfNeeded(mgr, g_tgRecords.bundleSauronWar, 1000, "FactionScanSRNWF");
+                    if ((anyWkFmFound || fullMultiFactionScan) && g_tgRecords.bundleAnnatar)
+                        RequestBundleIfNeeded(mgr, g_tgRecords.bundleAnnatar, 1000, "FactionScanANN");
                     if (g_tgRecords.bundleBalrog)
                         RequestBundleIfNeeded(mgr, g_tgRecords.bundleBalrog, 1000, "FactionScanBG");
                 }
@@ -7041,7 +8768,7 @@ namespace Mod
 
         const bool latchedSiege = g_siegeLatchedForMap.load(std::memory_order_relaxed);
         const bool detectedSiege = (isRealSiegeMission || latchedSiege || (fortAssaultEnabled && anyRowlessBossFollower));
-        const bool finalLeashActive = (Settings::forceSiegeLeash || detectedSiege);
+        const bool finalLeashActive = detectedSiege; // v0.14.14-dev: ForceSiegeLeash NEVER fakes Siege in Campaign!
         const bool prevLeashActive = g_cachedSiegeActive.exchange(finalLeashActive, std::memory_order_release);
         if (anyBossSpawnedLive)
             g_hasLiveTrackedBoss.store(true, std::memory_order_release);
@@ -7140,9 +8867,10 @@ namespace Mod
         // Light Tier: Staggered auto-leash via explicit CAICharacter::Teleport (base + 0x41B6B4).
         // - During real Siege/Conquest (siegeActive=true): leashes ALL tracked allied Bosses.
         // - Outside Siege (Campaign free roam / Nemesis Missions): leashes STRICTLY the player's actual assigned Bodyguard!
+        // v0.14.14-dev: Do NOT gate on autoTeleportEnabled here so Twin2Fallback, ThroneRoomPause,
+        // g_siegeTickActive/g_thronePausedActive, [AI-TGT], [BARANOR-VOX] & [IDRIL-VOX] ALWAYS stay alive!
         const bool siegeActive = g_cachedSiegeActive.load(std::memory_order_acquire);
-        if (!g_hasLiveTrackedBoss.load(std::memory_order_acquire) ||
-            !Settings::autoTeleportEnabled)
+        if (!g_hasLiveTrackedBoss.load(std::memory_order_acquire))
         {
             return;
         }
@@ -7606,7 +9334,16 @@ namespace Mod
         //         and untouched v0.9.0 Helm Drake blue ally conversion!
         {
             struct AlignDiagSlot { Address ent; Address align; };
-            struct TargetCdSlot { Address ent; ULONGLONG nextTick; };
+            struct TargetCdSlot
+            {
+                Address ent{};
+                ULONGLONG nextTick{};
+                Address lastTgt{};
+                ULONGLONG lastTgtStartTick{};
+                std::array<Address, 4> blackTgt{};
+                std::array<ULONGLONG, 4> blackUntil{};
+                std::size_t blackWriteIdx{};
+            };
             static std::array<AlignDiagSlot, 32> s_alignDiagSlots{};
             static std::size_t s_alignDiagWriteIdx = 0;
             static int s_alignDiagLogs = 0;
@@ -7615,6 +9352,9 @@ namespace Mod
             static int s_aiTgtLogsPit = 0;
             static int s_aiTgtLogsWorld = 0;
             static int s_aiTgtLogsSiege = 0;
+            static bool s_srnSiegeCandLogged = false;
+            static int s_srnSiegeBlkLogs = 0;
+            static int s_annSiegeBlkLogs = 0;
             static Address s_lastDiagMgr = 0;
 
             if (curMgr != s_lastDiagMgr)
@@ -7627,6 +9367,9 @@ namespace Mod
                 s_aiTgtLogsPit = 0;
                 s_aiTgtLogsWorld = 0;
                 s_aiTgtLogsSiege = 0;
+                s_srnSiegeCandLogged = false;
+                s_srnSiegeBlkLogs = 0;
+                s_annSiegeBlkLogs = 0;
             }
 
             loadSpawnMgr();
@@ -7645,6 +9388,13 @@ namespace Mod
                     if (g_tgRecords.charBalrog && charRec == g_tgRecords.charBalrog)
                     {
                         if (g_tgRecords.charTypeBalrog && cType != g_tgRecords.charTypeBalrog)
+                            return false;
+                    }
+                    else if ((g_tgRecords.charBaranor && charRec == g_tgRecords.charBaranor) ||
+                             (g_tgRecords.charIdril && charRec == g_tgRecords.charIdril) ||
+                             (g_tgRecords.charCastamir && charRec == g_tgRecords.charCastamir))
+                    {
+                        if (g_tgRecords.charTypeBaranor && cType != g_tgRecords.charTypeBaranor)
                             return false;
                     }
                     else if (IsLeashableNazgulRecord(charRec))
@@ -7805,7 +9555,204 @@ namespace Mod
                             if (!tslot)
                             {
                                 tslot = &s_targetCdSlots[s_targetCdWriteIdx++ % s_targetCdSlots.size()];
-                                *tslot = { liveEnt, 0ULL };
+                                *tslot = {};
+                                tslot->ent = liveEnt;
+                            }
+                            // v0.14.13-dev: Idril (#10, owner=9) PT-BR combat voice trigger sampled on the 100ms fast tick
+                            // ONLY when unmuted & off cooldown (0 overhead when muted/cooling down), plus immediate reset on unmute!
+                            if (g_tgRecords.charIdril && be.charRec == g_tgRecords.charIdril && !isBossDuelist)
+                            {
+                                static ULONGLONG s_idVoxNextTick = 0;
+                                static int s_idVoxLogs = 0;
+                                if (g_idrilVoxResetPending.exchange(false, std::memory_order_acquire))
+                                    s_idVoxNextTick = 0;
+                                const ULONGLONG lastIdShwdnMs = g_lastIdrilShowdownMs.load(std::memory_order_acquire);
+                                const bool idShwdnGuardActive = (lastIdShwdnMs != 0 && now >= lastIdShwdnMs && (now - lastIdShwdnMs) < 12000ULL);
+                                if (!idShwdnGuardActive && now >= s_idVoxNextTick &&
+                                    !g_muteAllBossVoices.load(std::memory_order_relaxed) &&
+                                    !g_bossVoiceMuted[9].load(std::memory_order_relaxed))
+                                {
+                                    Address idCombObj = 0, idVt378 = 0;
+                                    bool idHasAtk = false, idInSync = false;
+                                    float ibx = 0.0f, iby = 0.0f, ibz = 0.0f, idQuat[4]{};
+                                    const bool idOkInsp = TryInspectLiveBossCharSafe(liveEnt, base, imgEnd, isBossFriendly, idCombObj, idHasAtk, idInSync, idVt378, ibx, iby, ibz, idQuat, nullptr);
+                                    if (idOkInsp && (idHasAtk || idInSync))
+                                    {
+                                        void* cachedSys = g_audioHookSys.load(std::memory_order_acquire);
+                                        const Address idKey = g_tgRecords.bossVoiceKeys[13];
+                                        const std::uint32_t idSrcId = TryReadEntityAudioSrcIdSafe(liveEnt);
+                                        if (cachedSys && idKey && idSrcId && g_origDispatchAudioKey)
+                                        {
+                                            const float dvx = ibx - px, dvy = iby - py, dvz = ibz - pz;
+                                            const float distPlSq = dvx * dvx + dvy * dvy + dvz * dvz;
+                                            if (distPlSq <= 4500.0f * 4500.0f)
+                                            {
+                                                const ULONGLONG cdMs = siegeActive ? 14000ULL : 5000ULL;
+                                                s_idVoxNextTick = now + cdMs;
+                                                const bool dispatched = TryDispatchAudioKeySafe(cachedSys, idKey, idSrcId);
+                                                if (s_idVoxLogs < 40)
+                                                {
+                                                    ++s_idVoxLogs;
+                                                    CF_LOG_VERBOSE(
+                                                        "Captain Forms: [IDRIL-VOX] mode=%s key=0x%llx srcId=%u dist=%.1fm cd=%llums ok=%d",
+                                                        siegeActive ? "SIEGE" : "WORLD",
+                                                        static_cast<unsigned long long>(idKey),
+                                                        idSrcId,
+                                                        std::sqrt(distPlSq) * 0.01f,
+                                                        static_cast<unsigned long long>(cdMs),
+                                                        dispatched ? 1 : 0);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // v0.14.20: General Castamir (#11, owner=10) PT-BR combat voice trigger
+                            // - Fight Pit: strictly 1 PIT-INTRO per liveEnt on 0x8EB00155 (>=3s post-spawn), then locked until >=8s & oppDist<=4.2m.
+                            // - World/Siege: active attack/sync + engaged living hostile <=8.0m + player <=45m.
+                            // - Natural cooldown for 4 lines: 9500ms (World/Pit), 15000ms (Siege). Zero overhead when muted/CD!
+                            if (g_tgRecords.charCastamir && be.charRec == g_tgRecords.charCastamir)
+                            {
+                                static ULONGLONG s_casVoxNextTick = 0;
+                                static int s_casVoxLogs = 0;
+                                static Address s_casPitEnt = 0;
+                                static ULONGLONG s_casPitSpawnMs = 0;
+                                static Address s_casIntroFiredEnt = 0;
+                                if (isBossDuelist)
+                                {
+                                    if (liveEnt != s_casPitEnt)
+                                    {
+                                        s_casPitEnt = liveEnt;
+                                        s_casPitSpawnMs = now;
+                                        if (s_casIntroFiredEnt == liveEnt)
+                                            s_casIntroFiredEnt = 0;
+                                    }
+                                }
+                                else if (s_casPitEnt != 0)
+                                {
+                                    s_casPitEnt = 0;
+                                    s_casPitSpawnMs = 0;
+                                    s_casIntroFiredEnt = 0;
+                                }
+                                if (g_castamirVoxResetPending.exchange(false, std::memory_order_acquire))
+                                    s_casVoxNextTick = 0;
+                                const bool casMutedNow = g_muteAllBossVoices.load(std::memory_order_relaxed) ||
+                                    g_bossVoiceMuted[10].load(std::memory_order_relaxed);
+                                const bool casOneShot = g_castamirPitIntroOneShotPending.exchange(false, std::memory_order_acquire);
+                                const bool casIntroDelayOk = (!isBossDuelist || (s_casPitSpawnMs != 0 && now >= s_casPitSpawnMs && (now - s_casPitSpawnMs) >= 3000ULL));
+                                if (casOneShot && !casMutedNow && isBossDuelist && casIntroDelayOk && s_casIntroFiredEnt != liveEnt)
+                                {
+                                    void* cachedSys = g_audioHookSys.load(std::memory_order_acquire);
+                                    const Address casKey = g_tgRecords.bossVoiceKeys[14];
+                                    const std::uint32_t casSrcId = TryReadEntityAudioSrcIdSafe(liveEnt);
+                                    if (cachedSys && casKey && casSrcId && g_origDispatchAudioKey)
+                                    {
+                                        s_casIntroFiredEnt = liveEnt;
+                                        s_casVoxNextTick = now + 9500ULL;
+                                        const bool dispatched = TryDispatchAudioKeySafe(cachedSys, casKey, casSrcId);
+                                        if (s_casVoxLogs < 40)
+                                        {
+                                            ++s_casVoxLogs;
+                                            CF_LOG_VERBOSE(
+                                                "Captain Forms: [CASTAMIR-VOX] mode=PIT-INTRO key=0x%llx srcId=%u cd=9500ms ok=%d",
+                                                static_cast<unsigned long long>(casKey),
+                                                casSrcId,
+                                                dispatched ? 1 : 0);
+                                        }
+                                    }
+                                }
+                                else if (!casMutedNow && now >= s_casVoxNextTick)
+                                {
+                                    const ULONGLONG lastCasShwdnMs = g_lastCastamirShowdownMs.load(std::memory_order_acquire);
+                                    const bool casShwdnGuardActive = (lastCasShwdnMs != 0 && now >= lastCasShwdnMs && (now - lastCasShwdnMs) < 12000ULL);
+                                    const bool casPitDelayReady = (!isBossDuelist || (s_casPitSpawnMs != 0 && now >= s_casPitSpawnMs && (now - s_casPitSpawnMs) >= 8000ULL));
+                                    if (!casShwdnGuardActive && casPitDelayReady)
+                                    {
+                                        Address casCombObj = 0, casVt378 = 0;
+                                        bool casHasAtk = false, casInSync = false;
+                                        float cbx = 0.0f, cby = 0.0f, cbz = 0.0f, casQuat[4]{};
+                                        const bool casOkInsp = TryInspectLiveBossCharSafe(liveEnt, base, imgEnd, isBossFriendly, casCombObj, casHasAtk, casInSync, casVt378, cbx, cby, cbz, casQuat, nullptr);
+                                        if (casOkInsp && (casHasAtk || casInSync))
+                                        {
+                                            const float dvx = cbx - px, dvy = cby - py, dvz = cbz - pz;
+                                            const float distPlSq = dvx * dvx + dvy * dvy + dvz * dvz;
+                                            if (distPlSq <= 4500.0f * 4500.0f)
+                                            {
+                                                const float maxHostileM = isBossDuelist ? 4.2f : 8.0f;
+                                                const float maxHostileCmSq = (maxHostileM * 100.0f) * (maxHostileM * 100.0f);
+                                                float nearestHostileSq = 1.0e30f;
+                                                for (std::size_t ti = 0; ti < spawnCount; ++ti)
+                                                {
+                                                    Address cand = 0;
+                                                    if (!TryReadAddressSafe(listBegin + ti * 0x40 + 0x20, cand) ||
+                                                        !cand || cand == liveEnt || cand == playerEntity)
+                                                        continue;
+                                                    if (!FastPtrOk(reinterpret_cast<const void*>(cand)))
+                                                        continue;
+                                                    Address cVt = 0;
+                                                    if (!TryReadDirectSafe(cand, cVt) || !FastPtrOk(reinterpret_cast<const void*>(cVt)) ||
+                                                        (imgEnd > base && (cVt < base || cVt >= imgEnd)))
+                                                        continue;
+                                                    Address cCombat = 0;
+                                                    if (!TryReadAddressSafe(cand + 0x26A8, cCombat) || !FastPtrOk(reinterpret_cast<const void*>(cCombat)))
+                                                        continue;
+                                                    std::uint8_t cDead = 1;
+                                                    if (!TryReadDirectSafe(cCombat + 0x4A0, cDead) || cDead != 0)
+                                                        continue;
+                                                    Address tAlign = 0, tAlignSlot4 = 0;
+                                                    std::uint8_t tFol = 0;
+                                                    std::int32_t tRoster = -1;
+                                                    TryReadDirectSafe(cand + 0x2410, tAlign);
+                                                    TryReadDirectSafe(cand + 0x2EE0, tAlignSlot4);
+                                                    TryReadDirectSafe(cand + 0x23B8, tFol);
+                                                    TryReadDirectSafe(cand + 0x2710, tRoster);
+                                                    const Address effTgtDuel = isDuelistAlign(tAlign) ? tAlign : (isDuelistAlign(tAlignSlot4) ? tAlignSlot4 : 0);
+                                                    bool isHostile = false;
+                                                    if (isBossDuelist)
+                                                        isHostile = (effTgtDuel != 0 && effTgtDuel != effDuelAlign);
+                                                    else if (tFol == 0 && !IsFriendlyAlignmentFast(tAlign) && !isTrackedAlliedEntity(cand))
+                                                        isHostile = (isKnownHostileAlign(tAlign) || (tRoster != -1 && !isDuelistAlign(tAlign)));
+                                                    if (!isHostile)
+                                                        continue;
+                                                    float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+                                                    if (!TryReadEntityPosSafe(cand, tx, ty, tz))
+                                                        continue;
+                                                    const float hdx = tx - cbx, hdy = ty - cby, hdz = tz - cbz;
+                                                    const float hDistSq = hdx * hdx + hdy * hdy + hdz * hdz;
+                                                    if (hDistSq < nearestHostileSq)
+                                                        nearestHostileSq = hDistSq;
+                                                    if (nearestHostileSq <= maxHostileCmSq)
+                                                        break;
+                                                }
+                                                if (nearestHostileSq <= maxHostileCmSq)
+                                                {
+                                                    void* cachedSys = g_audioHookSys.load(std::memory_order_acquire);
+                                                    const Address casKey = g_tgRecords.bossVoiceKeys[14];
+                                                    const std::uint32_t casSrcId = TryReadEntityAudioSrcIdSafe(liveEnt);
+                                                    if (cachedSys && casKey && casSrcId && g_origDispatchAudioKey)
+                                                    {
+                                                        const ULONGLONG cdMs = siegeActive ? 15000ULL : 9500ULL;
+                                                        s_casVoxNextTick = now + cdMs;
+                                                        const bool dispatched = TryDispatchAudioKeySafe(cachedSys, casKey, casSrcId);
+                                                        if (s_casVoxLogs < 40)
+                                                        {
+                                                            ++s_casVoxLogs;
+                                                            CF_LOG_VERBOSE(
+                                                                "Captain Forms: [CASTAMIR-VOX] mode=%s key=0x%llx srcId=%u dist=%.1fm oppDist=%.1fm cd=%llums ok=%d",
+                                                                isBossDuelist ? "PIT" : (siegeActive ? "SIEGE" : "WORLD"),
+                                                                static_cast<unsigned long long>(casKey),
+                                                                casSrcId,
+                                                                std::sqrt(distPlSq) * 0.01f,
+                                                                std::sqrt(nearestHostileSq) * 0.01f,
+                                                                static_cast<unsigned long long>(cdMs),
+                                                                dispatched ? 1 : 0);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if (now >= tslot->nextTick)
                             {
@@ -7818,8 +9765,131 @@ namespace Mod
                                     ? TryReadEntityPosSafe(liveEnt, bx, by, bz)
                                     : TryInspectLiveBossCharSafe(liveEnt, base, imgEnd, isBossFriendly, bCombatObj, bHasAtk, bInSync, bVt378, bx, by, bz, bQuat, nullptr);
 
+                                if (g_tgRecords.charSauronWar && be.charRec == g_tgRecords.charSauronWar)
+                                {
+                                    static Address s_srnDbgEnt = 0;
+                                    static int s_srnDbgCount = 0;
+                                    if (liveEnt != s_srnDbgEnt)
+                                    {
+                                        s_srnDbgEnt = liveEnt;
+                                        s_srnDbgCount = 0;
+                                    }
+                                    if (s_srnDbgCount < 6)
+                                    {
+                                        ++s_srnDbgCount;
+                                        CF_LOG_VERBOSE(
+                                            "Captain Forms: [SAURON-DBG] ent=0x%llx cAlign=%s(0x%llx) slot4=%s(0x%llx) isFol=%u bHasAtk=%d bInSync=%d okInsp=%d",
+                                            static_cast<unsigned long long>(liveEnt),
+                                            cAlign ? ReadRecordName(cAlign).c_str() : "null",
+                                            static_cast<unsigned long long>(cAlign),
+                                            cAlignSlot4 ? ReadRecordName(cAlignSlot4).c_str() : "null",
+                                            static_cast<unsigned long long>(cAlignSlot4),
+                                            static_cast<unsigned>(isFol),
+                                            bHasAtk ? 1 : 0,
+                                            bInSync ? 1 : 0,
+                                            okInsp ? 1 : 0);
+                                    }
+                                }
+
+                                const bool isBaranorDbg = (g_tgRecords.charBaranor && be.charRec == g_tgRecords.charBaranor);
+                                if (isBaranorDbg)
+                                {
+                                    static ULONGLONG s_barPitLastTick = 0;
+                                    static int s_barPitLogs = 0;
+                                    if (s_barPitLogs < 40 && (now - s_barPitLastTick >= 2500ULL) && (effDuelAlign != 0 || !siegeActive))
+                                    {
+                                        s_barPitLastTick = now;
+                                        ++s_barPitLogs;
+                                        CF_LOG_VERBOSE(
+                                            "Captain Forms: [BARANOR-PIT] ent=0x%llx cAlign=%s(0x%llx) slot4=%s(0x%llx) isFol=%u effDuel=%s(0x%llx) bHasAtk=%d bInSync=%d okInsp=%d",
+                                            static_cast<unsigned long long>(liveEnt),
+                                            cAlign ? ReadRecordName(cAlign).c_str() : "null",
+                                            static_cast<unsigned long long>(cAlign),
+                                            cAlignSlot4 ? ReadRecordName(cAlignSlot4).c_str() : "null",
+                                            static_cast<unsigned long long>(cAlignSlot4),
+                                            static_cast<unsigned>(isFol),
+                                            effDuelAlign ? ReadRecordName(effDuelAlign).c_str() : "none",
+                                            static_cast<unsigned long long>(effDuelAlign),
+                                            bHasAtk ? 1 : 0,
+                                            bInSync ? 1 : 0,
+                                            okInsp ? 1 : 0);
+                                    }
+                                    // v0.14.12-dev Option B scalable PT-BR combat voice trigger (ZERO 0x006, 0 new hooks!):
+                                    // Suppresses combat VO during Fight Pit intro (isBossDuelist && !bHasAtk && !bInSync)
+                                    // and for 12s after any [BARANOR-SHWDN] trigger so it never steals Showdown priority.
+                                    static ULONGLONG s_barVoxNextTick = 0;
+                                    static int s_barVoxLogs = 0;
+                                    const ULONGLONG lastShwdnMs = g_lastBaranorShowdownMs.load(std::memory_order_acquire);
+                                    const bool shwdnGuardActive = (lastShwdnMs != 0 && now >= lastShwdnMs && (now - lastShwdnMs) < 12000ULL);
+                                    const bool pitIntroBlocked = (isBossDuelist && !bHasAtk && !bInSync);
+                                    const bool barVoxCombatActive = okInsp && !shwdnGuardActive && !pitIntroBlocked && (bHasAtk || bInSync);
+                                    if (barVoxCombatActive && now >= s_barVoxNextTick &&
+                                        !g_muteAllBossVoices.load(std::memory_order_relaxed) &&
+                                        !g_bossVoiceMuted[8].load(std::memory_order_relaxed))
+                                    {
+                                        void* cachedSys = g_audioHookSys.load(std::memory_order_acquire);
+                                        const Address barKey = g_tgRecords.bossVoiceKeys[12];
+                                        const std::uint32_t barSrcId = TryReadEntityAudioSrcIdSafe(liveEnt);
+                                        if (cachedSys && barKey && barSrcId && g_origDispatchAudioKey)
+                                        {
+                                            const float dvx = bx - px, dvy = by - py, dvz = bz - pz;
+                                            const float distPlSq = dvx * dvx + dvy * dvy + dvz * dvz;
+                                            if (distPlSq <= 4500.0f * 4500.0f)
+                                            {
+                                                const ULONGLONG cdMs = siegeActive ? 14000ULL : 5000ULL;
+                                                s_barVoxNextTick = now + cdMs;
+                                                const bool dispatched = TryDispatchAudioKeySafe(cachedSys, barKey, barSrcId);
+                                                if (s_barVoxLogs < 40)
+                                                {
+                                                    ++s_barVoxLogs;
+                                                    CF_LOG_VERBOSE(
+                                                        "Captain Forms: [BARANOR-VOX] mode=%s key=0x%llx srcId=%u dist=%.1fm cd=%llums ok=%d",
+                                                        isBossDuelist ? "PIT" : (siegeActive ? "SIEGE" : "WORLD"),
+                                                        static_cast<unsigned long long>(barKey),
+                                                        barSrcId,
+                                                        std::sqrt(distPlSq) * 0.01f,
+                                                        static_cast<unsigned long long>(cdMs),
+                                                        dispatched ? 1 : 0);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                const bool isAnnatarEnt = (g_tgRecords.charAnnatar && be.charRec == g_tgRecords.charAnnatar);
+                                const bool isSauronSiege = (siegeActive && !isBossDuelist &&
+                                    ((g_tgRecords.charSauronWar && be.charRec == g_tgRecords.charSauronWar) || isAnnatarEnt));
+                                if (okInsp && (bHasAtk || bInSync))
+                                {
+                                    tslot->lastTgt = 0;
+                                    tslot->lastTgtStartTick = 0;
+                                }
                                 if (okInsp && !bHasAtk && !bInSync)
                                 {
+                                    // v0.12.0-dev: If Sauron/Annatar stays stuck (bHasAtk=0) on the same target for ~4s in Siege,
+                                    //              blacklist it for ~9s (log capped at 20 lines/siege each).
+                                    if (isSauronSiege && tslot->lastTgt != 0 && tslot->lastTgtStartTick != 0 && (now - tslot->lastTgtStartTick >= 4000ULL))
+                                    {
+                                        const std::size_t bi = tslot->blackWriteIdx++ % tslot->blackTgt.size();
+                                        tslot->blackTgt[bi] = tslot->lastTgt;
+                                        tslot->blackUntil[bi] = now + 9000ULL;
+                                        int& blkCnt = isAnnatarEnt ? s_annSiegeBlkLogs : s_srnSiegeBlkLogs;
+                                        if (blkCnt < 20)
+                                        {
+                                            ++blkCnt;
+                                            CF_LOG_VERBOSE(
+                                                "Captain Forms: [%s] stuck tgt=0x%llx for 4s (bHasAtk=0), blacklisted 9s",
+                                                isAnnatarEnt ? "ANNATAR-TGT-BLK" : "SAURON-TGT-BLK",
+                                                static_cast<unsigned long long>(tslot->lastTgt));
+                                        }
+                                        tslot->lastTgt = 0;
+                                        tslot->lastTgtStartTick = 0;
+                                    }
+
+                                    struct CandLogEntry { Address ent; Address align; std::int32_t roster; float distM; };
+                                    std::array<CandLogEntry, 5> topCands{};
+                                    std::size_t topCandCount = 0;
+                                    const bool wantCandLog = (isSauronSiege && !s_srnSiegeCandLogged);
+
                                     Address bestTgt = 0;
                                     float bestScore = 1.0e18f;
                                     float bestDistM = 0.0f;
@@ -7879,12 +9949,54 @@ namespace Mod
                                         const float distBossSq = dbx * dbx + dby * dby + dbz * dbz;
                                         const float dpx = tx - px, dpy = ty - py, dpz = tz - pz;
                                         const float distPlSq = dpx * dpx + dpy * dpy + dpz * dpz;
-                                        if (distBossSq > kMaxBossRangeSq && (!siegeActive || distPlSq > kMaxPlayerRangeSq))
-                                            continue;
-
                                         const float distCm = std::sqrt(distBossSq);
-                                        // Prioritize enemy Captains (roster != -1) by 15m bonus over distant grunts!
-                                        const float score = distCm - ((tRoster != -1) ? 1500.0f : 0.0f);
+
+                                        if (wantCandLog)
+                                        {
+                                            const float distM = distCm * 0.01f;
+                                            if (topCandCount < topCands.size() || distM < topCands[topCandCount - 1].distM)
+                                            {
+                                                std::size_t ins = (topCandCount < topCands.size()) ? topCandCount++ : (topCands.size() - 1);
+                                                while (ins > 0 && distM < topCands[ins - 1].distM)
+                                                {
+                                                    topCands[ins] = topCands[ins - 1];
+                                                    --ins;
+                                                }
+                                                topCands[ins] = { cand, tAlign, tRoster, distM };
+                                            }
+                                        }
+
+                                        // v0.11.5-dev: For Sauron in Online Siege, strictly cap range at 35m from Sauron
+                                        //              (prevents turning back to chase 49.7m enemies behind walls/gates!)
+                                        if (isSauronSiege)
+                                        {
+                                            if (distBossSq > kMaxBossRangeSq)
+                                                continue;
+                                            bool isBlacklisted = false;
+                                            for (std::size_t bi = 0; bi < tslot->blackTgt.size(); ++bi)
+                                            {
+                                                if (tslot->blackTgt[bi] == cand && now < tslot->blackUntil[bi])
+                                                {
+                                                    isBlacklisted = true;
+                                                    break;
+                                                }
+                                            }
+                                            if (isBlacklisted)
+                                                continue;
+                                        }
+                                        else if (distBossSq > kMaxBossRangeSq && (!siegeActive || distPlSq > kMaxPlayerRangeSq))
+                                        {
+                                            continue;
+                                        }
+
+                                        float score = distCm - ((tRoster != -1) ? 1500.0f : 0.0f);
+                                        if (isSauronSiege)
+                                        {
+                                            // Strong priority for defending Captains (tRoster != -1) & penalize non-captain Beasts
+                                            score = distCm - ((tRoster != -1) ? 2500.0f : 0.0f);
+                                            if (tRoster == -1 && tAlign == g_tgRecords.alignOrcFactionABeast)
+                                                score += 1000.0f;
+                                        }
                                         if (score < bestScore)
                                         {
                                             bestScore = score;
@@ -7895,9 +10007,35 @@ namespace Mod
                                         }
                                     }
 
+                                    if (wantCandLog && topCandCount > 0)
+                                    {
+                                        s_srnSiegeCandLogged = true;
+                                        char cbuf[512]{};
+                                        int cpos = std::snprintf(cbuf, sizeof(cbuf), "Captain Forms: [SAURON-TGT-CAND]");
+                                        for (std::size_t ci = 0; ci < topCandCount && cpos < static_cast<int>(sizeof(cbuf)) - 80; ++ci)
+                                        {
+                                            cpos += std::snprintf(cbuf + cpos, sizeof(cbuf) - static_cast<std::size_t>(cpos),
+                                                " [%zu:0x%llx align=%s r=%d %.1fm]",
+                                                ci,
+                                                static_cast<unsigned long long>(topCands[ci].ent),
+                                                topCands[ci].align ? ReadRecordName(topCands[ci].align).c_str() : "null",
+                                                topCands[ci].roster,
+                                                topCands[ci].distM);
+                                        }
+                                        CF_LOG_VERBOSE("%s", cbuf);
+                                    }
+
                                     if (bestTgt)
                                     {
                                         const bool okTgt = setScriptedTargetSafe(liveEnt, bestTgt, base);
+                                        if (isSauronSiege && okTgt)
+                                        {
+                                            if (tslot->lastTgt != bestTgt)
+                                            {
+                                                tslot->lastTgt = bestTgt;
+                                                tslot->lastTgtStartTick = now;
+                                            }
+                                        }
                                         int& modeLogCnt = isBossDuelist ? s_aiTgtLogsPit : (siegeActive ? s_aiTgtLogsSiege : s_aiTgtLogsWorld);
                                         if (modeLogCnt < 20)
                                         {
@@ -8076,6 +10214,10 @@ namespace Mod
         TpCooldownSlot* bestMatchedSlot = nullptr;
         std::size_t bestIdx = 0;
 
+        // v0.14.14-dev: Auto-Leash teleport gate moved here so disabling Auto-Leash ONLY pauses 0x41B6B4 teleports!
+        if (!Settings::autoTeleportEnabled)
+            return;
+
         // Strict Round-Robin scan: prevents Head-of-Line Blocking when the farthest Witch-king hits a wall!
         for (std::size_t off = 0; off < bossSnapshot.size(); ++off)
         {
@@ -8084,8 +10226,9 @@ namespace Mod
             if (!IsAutoTeleportEligibleBoss(entry.charRec))
                 continue;
 
-            // v0.8.8: Outside real Siege, leash ONLY the player's actual assigned Bodyguard (never Nemesis Mission allies!).
-            if (!siegeActive)
+            // v0.8.8 / v0.14.14-dev: Outside real Siege (unless ForceSiegeLeash override is enabled),
+            // leash ONLY the player's actual assigned Bodyguard (never Nemesis Mission allies!).
+            if (!siegeActive && !Settings::forceSiegeLeash)
             {
                 Address checkFm = entry.fm;
                 if (!checkFm && entry.charRec == g_tgRecords.charTwin2)
@@ -8334,6 +10477,11 @@ namespace Mod
         return g_anyBossVoiceMuted.load(std::memory_order_relaxed);
     }
 
+    int GetMutedVoiceCount()
+    {
+        return g_mutedBossVoiceCount.load(std::memory_order_relaxed);
+    }
+
     void RequestGarrisonTraitLockFix()
     {
         g_pendingGarrisonFix.store(true, std::memory_order_release);
@@ -8347,14 +10495,28 @@ namespace Mod
 
     void SyncVoiceMuteFlags()
     {
+        const bool wasIdrilMuted = g_muteAllBossVoices.load(std::memory_order_relaxed) ||
+            g_bossVoiceMuted[9].load(std::memory_order_relaxed);
+        const bool wasCastamirMuted = g_muteAllBossVoices.load(std::memory_order_relaxed) ||
+            g_bossVoiceMuted[10].load(std::memory_order_relaxed);
         const bool muteAll = Settings::muteAllBossVoices;
         bool anyMuted = muteAll;
-        for (int i = 0; i < 6; ++i)
+        int indivMutedCount = 0;
+        for (int i = 0; i < 11; ++i)
         {
             const bool m = Settings::muteBossVoice[i];
             g_bossVoiceMuted[i].store(m, std::memory_order_relaxed);
+            if (m)
+                ++indivMutedCount;
             anyMuted = anyMuted || m;
         }
+        const bool nowIdrilMuted = muteAll || Settings::muteBossVoice[9];
+        if (wasIdrilMuted && !nowIdrilMuted)
+            g_idrilVoxResetPending.store(true, std::memory_order_release);
+        const bool nowCastamirMuted = muteAll || Settings::muteBossVoice[10];
+        if (wasCastamirMuted && !nowCastamirMuted)
+            g_castamirVoxResetPending.store(true, std::memory_order_release);
+        g_mutedBossVoiceCount.store(indivMutedCount, std::memory_order_relaxed);
         g_muteAllBossVoices.store(muteAll, std::memory_order_relaxed);
         g_anyBossVoiceMuted.store(anyMuted, std::memory_order_release);
         g_voMuteDbgLogs.store(0, std::memory_order_relaxed);
@@ -8579,6 +10741,16 @@ namespace Mod
                 s.suladanBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleSuladan));
             if (g_tgRecords.bundleHelm && g_origIsBundleLoaded)
                 s.helmBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleHelm));
+            if (g_tgRecords.bundleSauronWar && g_origIsBundleLoaded)
+                s.sauronWarBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleSauronWar));
+            if (g_tgRecords.bundleAnnatar && g_origIsBundleLoaded)
+                s.annatarBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleAnnatar));
+            if (g_tgRecords.bundleBaranor && g_origIsBundleLoaded)
+                s.baranorBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleBaranor));
+            if (g_tgRecords.bundleIdril && g_origIsBundleLoaded)
+                s.idrilBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleIdril));
+            if (g_tgRecords.bundleCastamir && g_origIsBundleLoaded)
+                s.castamirBundleLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleCastamir));
         }
         s.whipBundleLoaded = IsWhipDynamicLoaded();
         s.wkMaceBundleLoaded = IsWkMaceDynamicLoaded();
@@ -8586,6 +10758,7 @@ namespace Mod
         s.sickleChainBundleLoaded = IsSickleChainDynamicLoaded();
         s.sulSwordBundleLoaded = IsSulSwordDynamicLoaded();
         s.helmHammerBundleLoaded = IsHelmHammerDynamicLoaded();
+        s.sauronMaceBundleLoaded = IsSauronMaceDynamicLoaded();
         return s;
     }
 
@@ -8613,6 +10786,16 @@ namespace Mod
                 bs.suladanLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleSuladan));
             if (g_tgRecords.bundleHelm && g_origIsBundleLoaded)
                 bs.helmLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleHelm));
+            if (g_tgRecords.bundleSauronWar && g_origIsBundleLoaded)
+                bs.sauronWarLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleSauronWar));
+            if (g_tgRecords.bundleAnnatar && g_origIsBundleLoaded)
+                bs.annatarLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleAnnatar));
+            if (g_tgRecords.bundleBaranor && g_origIsBundleLoaded)
+                bs.baranorLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleBaranor));
+            if (g_tgRecords.bundleIdril && g_origIsBundleLoaded)
+                bs.idrilLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleIdril));
+            if (g_tgRecords.bundleCastamir && g_origIsBundleLoaded)
+                bs.castamirLoaded = g_origIsBundleLoaded(mgr, reinterpret_cast<void*>(g_tgRecords.bundleCastamir));
         }
         bs.whipLoaded = IsWhipDynamicLoaded();
         bs.wkMaceLoaded = IsWkMaceDynamicLoaded();
@@ -8620,6 +10803,7 @@ namespace Mod
         bs.sickleChainLoaded = IsSickleChainDynamicLoaded();
         bs.sulSwordLoaded = IsSulSwordDynamicLoaded();
         bs.helmHammerLoaded = IsHelmHammerDynamicLoaded();
+        bs.sauronMaceLoaded = IsSauronMaceDynamicLoaded();
         return bs;
     }
 
@@ -8653,8 +10837,43 @@ namespace Mod
         return g_tgRecords.helmReady;
     }
 
+    bool IsSauronWarReady()
+    {
+        return g_tgRecords.sauronWarReady;
+    }
+
+    bool IsAnnatarReady()
+    {
+        return g_tgRecords.annatarReady;
+    }
+
+    bool IsBaranorReady()
+    {
+        return g_tgRecords.baranorReady;
+    }
+
+    bool IsIdrilReady()
+    {
+        return g_tgRecords.idrilReady;
+    }
+
+    bool IsCastamirReady()
+    {
+        return g_tgRecords.castamirReady;
+    }
+
     bool IsBossPresetReady(BossPreset preset)
     {
+        if (preset == BossPreset::Castamir)
+            return g_tgRecords.castamirReady;
+        if (preset == BossPreset::Baranor)
+            return g_tgRecords.baranorReady;
+        if (preset == BossPreset::Idril)
+            return g_tgRecords.idrilReady;
+        if (preset == BossPreset::Annatar)
+            return g_tgRecords.annatarReady;
+        if (preset == BossPreset::SauronWar)
+            return g_tgRecords.sauronWarReady;
         if (preset == BossPreset::Hammerhand)
             return g_tgRecords.helmReady;
         if (preset == BossPreset::Suladan)
@@ -9038,8 +11257,349 @@ namespace Mod
         return true;
     }
 
+    bool ConvertTargetToSauronWar(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe)
+    {
+        if (!g_tgRecords.sauronWarReady)
+        {
+            g_lastAction = "Sauron (War Form) records are not ready yet.";
+            return false;
+        }
+
+        const Address fm = g_targetCaptain.load();
+        bool isCaptainRow = false;
+        if (!ValidateTargetForMutation(fm, allowOverlordUnsafe, g_lastAction, isCaptainRow))
+            return false;
+
+        std::vector<Address> pickers;
+        pickers.push_back(g_tgRecords.pickerLegendary);
+        for (Address p : g_tgRecords.immunityPickers)
+            pickers.push_back(p);
+
+        const bool ok = ApplyFullBossRecipe(
+            fm,
+            g_tgRecords.charSauronWar,
+            g_tgRecords.treeSauronWar,
+            g_tgRecords.persSauronWar,
+            g_tgRecords.roleSauronWar ? g_tgRecords.roleSauronWar : g_tgRecords.roleEmpty,
+            g_tgRecords.tribeSauron,
+            g_tgRecords.rarityLegendary,
+            kHashAppNameSauron,
+            pickers,
+            makeFollower,
+            makeBodyguard,
+            isCaptainRow);
+
+        if (!ok)
+        {
+            g_lastAction = "Failed to apply Sauron (War Form) preset to FactionMember.";
+            return false;
+        }
+
+        SaveTargetAsTemplate();
+        auto fnGetBgSlot = ResolveFn<std::int32_t(__fastcall*)(void*)>(Rva::GetBodyguardSlot);
+        const std::int32_t finalBgSlot = fnGetBgSlot ? fnGetBgSlot(reinterpret_cast<void*>(fm)) : -1;
+        if (makeBodyguard && isCaptainRow && finalBgSlot < 0)
+        {
+            g_lastAction = "Sauron (War Form) applied! WARNING: Bodyguard not assigned (slot=-1). Check log or try a captain without an active mission!";
+        }
+        else if (makeBodyguard && finalBgSlot >= 0)
+        {
+            g_lastAction = "Sauron (War Form) applied + Bodyguard OK (slot " + std::to_string(finalBgSlot) + ")!";
+        }
+        else
+        {
+            g_lastAction = "Sauron (War Form) applied! (Mace Boss, Sauron Tribe, Silent Voice, 8 Immunities, Legendary).";
+        }
+        CF_LOG_VERBOSE(
+            "Captain Forms: [SAURON-WF] %s (fm=0x%llx char=0x%llx tree=0x%llx maceRAM=%d bgSlot=%d)",
+            g_lastAction.c_str(),
+            static_cast<unsigned long long>(fm),
+            static_cast<unsigned long long>(g_tgRecords.charSauronWar),
+            static_cast<unsigned long long>(g_tgRecords.treeSauronWar),
+            IsSauronMaceDynamicLoaded() ? 1 : 0,
+            static_cast<int>(finalBgSlot));
+        return true;
+    }
+
+    bool ConvertTargetToAnnatar(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe)
+    {
+        if (!g_tgRecords.annatarReady)
+        {
+            g_lastAction = "Annatar (Fair Form) records are not ready yet.";
+            return false;
+        }
+
+        const Address fm = g_targetCaptain.load();
+        bool isCaptainRow = false;
+        if (!ValidateTargetForMutation(fm, allowOverlordUnsafe, g_lastAction, isCaptainRow))
+            return false;
+
+        std::vector<Address> pickers;
+        pickers.push_back(g_tgRecords.pickerLegendary);
+        for (Address p : g_tgRecords.immunityPickers)
+            pickers.push_back(p);
+
+        const bool ok = ApplyFullBossRecipe(
+            fm,
+            g_tgRecords.charAnnatar,
+            g_tgRecords.treeAnnatar,
+            g_tgRecords.persAnnatar,
+            g_tgRecords.roleAnnatar ? g_tgRecords.roleAnnatar : g_tgRecords.roleEmpty,
+            g_tgRecords.tribeSauron,
+            g_tgRecords.rarityLegendary,
+            kHashAppNameAnnatar,
+            pickers,
+            makeFollower,
+            makeBodyguard,
+            isCaptainRow);
+
+        if (!ok)
+        {
+            g_lastAction = "Failed to apply Annatar (Fair Form) preset to FactionMember.";
+            return false;
+        }
+
+        // Garantir espada elfica [0x6E4003D5] e cabelo [0x6E400750] explicitamente
+        InspectAndEnsureBossInventory(fm, "ConvertAnnatar", true);
+
+        SaveTargetAsTemplate();
+        auto fnGetBgSlot = ResolveFn<std::int32_t(__fastcall*)(void*)>(Rva::GetBodyguardSlot);
+        const std::int32_t finalBgSlot = fnGetBgSlot ? fnGetBgSlot(reinterpret_cast<void*>(fm)) : -1;
+        if (makeBodyguard && isCaptainRow && finalBgSlot < 0)
+        {
+            g_lastAction = "Annatar (Fair Form) applied! WARNING: Bodyguard not assigned (slot=-1). Check log or try a captain without an active mission!";
+        }
+        else if (makeBodyguard && finalBgSlot >= 0)
+        {
+            g_lastAction = "Annatar (Fair Form) applied + Bodyguard OK (slot " + std::to_string(finalBgSlot) + ")!";
+        }
+        else
+        {
+            g_lastAction = "Annatar (Fair Form) applied! (Elven Sword + Magic, Sauron Tribe, Silent Voice, 8 Immunities, Legendary).";
+        }
+        bool hasSw = false, hasHr = false;
+        GetAnnatarEquippedFlags(fm, hasSw, hasHr);
+        CF_LOG_VERBOSE(
+            "Captain Forms: [ANNATAR] %s (fm=0x%llx char=0x%llx tree=0x%llx role=0x%llx hasSword=%d hasHair=%d bgSlot=%d)",
+            g_lastAction.c_str(),
+            static_cast<unsigned long long>(fm),
+            static_cast<unsigned long long>(g_tgRecords.charAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.treeAnnatar),
+            static_cast<unsigned long long>(g_tgRecords.roleAnnatar),
+            hasSw ? 1 : 0,
+            hasHr ? 1 : 0,
+            static_cast<int>(finalBgSlot));
+        return true;
+    }
+
+    bool ConvertTargetToBaranor(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe)
+    {
+        if (!g_tgRecords.baranorReady)
+        {
+            g_lastAction = "Baranor records are not ready yet.";
+            return false;
+        }
+
+        const Address fm = g_targetCaptain.load();
+        bool isCaptainRow = false;
+        if (!ValidateTargetForMutation(fm, allowOverlordUnsafe, g_lastAction, isCaptainRow))
+            return false;
+
+        std::vector<Address> pickers;
+        pickers.push_back(g_tgRecords.pickerLegendary);
+        for (Address p : g_tgRecords.immunityPickers)
+            pickers.push_back(p);
+
+        const bool ok = ApplyFullBossRecipe(
+            fm,
+            g_tgRecords.charBaranor,
+            g_tgRecords.treeBaranor,
+            g_tgRecords.persBaranor,
+            g_tgRecords.roleBaranor ? g_tgRecords.roleBaranor : g_tgRecords.roleEmpty,
+            g_tgRecords.tribeGondor ? g_tgRecords.tribeGondor : g_tgRecords.tribeSauron,
+            g_tgRecords.rarityLegendary,
+            kHashAppNameBaranor,
+            pickers,
+            makeFollower,
+            makeBodyguard,
+            isCaptainRow);
+
+        if (!ok)
+        {
+            g_lastAction = "Failed to apply Baranor preset to FactionMember.";
+            return false;
+        }
+
+        InspectAndEnsureBossInventory(fm, "ConvertBaranor", true);
+
+        SaveTargetAsTemplate();
+        auto fnGetBgSlot = ResolveFn<std::int32_t(__fastcall*)(void*)>(Rva::GetBodyguardSlot);
+        const std::int32_t finalBgSlot = fnGetBgSlot ? fnGetBgSlot(reinterpret_cast<void*>(fm)) : -1;
+        if (makeBodyguard && isCaptainRow && finalBgSlot < 0)
+            g_lastAction = "Baranor applied! WARNING: Bodyguard not assigned (slot=-1). Check log or try a captain without an active mission!";
+        else if (makeBodyguard && finalBgSlot >= 0)
+            g_lastAction = "Baranor applied + Bodyguard OK (slot " + std::to_string(finalBgSlot) + ")!";
+        else
+            g_lastAction = "Baranor applied! (Stage 2: 70k HP, Gondor Tribe, ~8k Dmg, High Block, Frequent Instakill & Balefire).";
+
+        CF_LOG_VERBOSE(
+            "Captain Forms: [BARANOR] %s (fm=0x%llx char=0x%llx tree=0x%llx role=0x%llx nameHash=0x%x bgSlot=%d)",
+            g_lastAction.c_str(),
+            static_cast<unsigned long long>(fm),
+            static_cast<unsigned long long>(g_tgRecords.charBaranor),
+            static_cast<unsigned long long>(g_tgRecords.treeBaranor),
+            static_cast<unsigned long long>(g_tgRecords.roleBaranor),
+            kHashAppNameBaranor,
+            static_cast<int>(finalBgSlot));
+        return true;
+    }
+
+    bool ConvertTargetToIdril(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe)
+    {
+        if (!g_tgRecords.idrilReady)
+        {
+            g_lastAction = "Idril records are not ready yet.";
+            return false;
+        }
+
+        const Address fm = g_targetCaptain.load();
+        bool isCaptainRow = false;
+        if (!ValidateTargetForMutation(fm, allowOverlordUnsafe, g_lastAction, isCaptainRow))
+            return false;
+
+        std::vector<Address> pickers;
+        pickers.push_back(g_tgRecords.pickerLegendary);
+        for (Address p : g_tgRecords.immunityPickers)
+            pickers.push_back(p);
+
+        const bool ok = ApplyFullBossRecipe(
+            fm,
+            g_tgRecords.charIdril,
+            g_tgRecords.treeIdril,
+            g_tgRecords.persIdril,
+            g_tgRecords.roleIdril ? g_tgRecords.roleIdril : g_tgRecords.roleEmpty,
+            g_tgRecords.tribeGondor ? g_tgRecords.tribeGondor : g_tgRecords.tribeSauron,
+            g_tgRecords.rarityLegendary,
+            kHashAppNameIdril,
+            pickers,
+            makeFollower,
+            makeBodyguard,
+            isCaptainRow);
+
+        if (!ok)
+        {
+            g_lastAction = "Failed to apply Idril preset to FactionMember.";
+            return false;
+        }
+
+        InspectAndEnsureBossInventory(fm, "ConvertIdril", true);
+
+        SaveTargetAsTemplate();
+        auto fnGetBgSlot = ResolveFn<std::int32_t(__fastcall*)(void*)>(Rva::GetBodyguardSlot);
+        const std::int32_t finalBgSlot = fnGetBgSlot ? fnGetBgSlot(reinterpret_cast<void*>(fm)) : -1;
+        if (makeBodyguard && isCaptainRow && finalBgSlot < 0)
+            g_lastAction = "Idril applied! WARNING: Bodyguard not assigned (slot=-1). Check log or try a captain without an active mission!";
+        else if (makeBodyguard && finalBgSlot >= 0)
+            g_lastAction = "Idril applied + Bodyguard OK (slot " + std::to_string(finalBgSlot) + ")!";
+        else
+            g_lastAction = "Idril applied! (90k HP, Gondor Tribe, Super Armor, 16 agile AI_Idril moves, Executions & PT-BR VO).";
+
+        Address idPrevRole = 0, idMock = 0;
+        Read(fm + FmOffset::PrevRoleRecord, idPrevRole);
+        Read(fm + FmOffset::MockMember, idMock);
+        CF_LOG_VERBOSE(
+            "Captain Forms: [IDRIL] %s (fm=0x%llx char=0x%llx tree=0x%llx role=0x%llx prevRole=0x%llx mock=0x%llx nameHash=0x%x bgSlot=%d)",
+            g_lastAction.c_str(),
+            static_cast<unsigned long long>(fm),
+            static_cast<unsigned long long>(g_tgRecords.charIdril),
+            static_cast<unsigned long long>(g_tgRecords.treeIdril),
+            static_cast<unsigned long long>(g_tgRecords.roleIdril),
+            static_cast<unsigned long long>(idPrevRole),
+            static_cast<unsigned long long>(idMock),
+            kHashAppNameIdril,
+            static_cast<int>(finalBgSlot));
+        return true;
+    }
+
+    bool ConvertTargetToCastamir(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe)
+    {
+        if (!g_tgRecords.castamirReady)
+        {
+            g_lastAction = "General Castamir records are not ready yet.";
+            return false;
+        }
+
+        const Address fm = g_targetCaptain.load();
+        bool isCaptainRow = false;
+        if (!ValidateTargetForMutation(fm, allowOverlordUnsafe, g_lastAction, isCaptainRow))
+            return false;
+
+        std::vector<Address> pickers;
+        pickers.push_back(g_tgRecords.pickerLegendary);
+        for (Address p : g_tgRecords.immunityPickers)
+            pickers.push_back(p);
+
+        const bool ok = ApplyFullBossRecipe(
+            fm,
+            g_tgRecords.charCastamir,
+            g_tgRecords.treeCastamir,
+            g_tgRecords.persCastamir,
+            g_tgRecords.roleCastamir ? g_tgRecords.roleCastamir : g_tgRecords.roleEmpty,
+            g_tgRecords.tribeGondor ? g_tgRecords.tribeGondor : g_tgRecords.tribeSauron,
+            g_tgRecords.rarityLegendary,
+            kHashAppNameCastamir,
+            pickers,
+            makeFollower,
+            makeBodyguard,
+            isCaptainRow);
+
+        if (!ok)
+        {
+            g_lastAction = "Failed to apply General Castamir preset to FactionMember.";
+            return false;
+        }
+
+        InspectAndEnsureBossInventory(fm, "ConvertCastamir", true);
+
+        SaveTargetAsTemplate();
+        auto fnGetBgSlot = ResolveFn<std::int32_t(__fastcall*)(void*)>(Rva::GetBodyguardSlot);
+        const std::int32_t finalBgSlot = fnGetBgSlot ? fnGetBgSlot(reinterpret_cast<void*>(fm)) : -1;
+        if (makeBodyguard && isCaptainRow && finalBgSlot < 0)
+            g_lastAction = "General Castamir applied! WARNING: Bodyguard not assigned (slot=-1).";
+        else if (makeBodyguard && finalBgSlot >= 0)
+            g_lastAction = "General Castamir applied + Bodyguard OK (slot " + std::to_string(finalBgSlot) + ")!";
+        else
+            g_lastAction = "General Castamir applied! (135k HP, Gondor Tribe, Super Armor, CaptainSword, Executions & 7/7 PT-BR VO).";
+
+        Address casPrevRole = 0, casMock = 0;
+        Read(fm + FmOffset::PrevRoleRecord, casPrevRole);
+        Read(fm + FmOffset::MockMember, casMock);
+        CF_LOG_VERBOSE(
+            "Captain Forms: [CASTAMIR] %s (fm=0x%llx char=0x%llx tree=0x%llx role=0x%llx prevRole=0x%llx mock=0x%llx nameHash=0x%x bgSlot=%d)",
+            g_lastAction.c_str(),
+            static_cast<unsigned long long>(fm),
+            static_cast<unsigned long long>(g_tgRecords.charCastamir),
+            static_cast<unsigned long long>(g_tgRecords.treeCastamir),
+            static_cast<unsigned long long>(g_tgRecords.roleCastamir),
+            static_cast<unsigned long long>(casPrevRole),
+            static_cast<unsigned long long>(casMock),
+            kHashAppNameCastamir,
+            static_cast<int>(finalBgSlot));
+        return true;
+    }
+
     bool ConvertTargetToSelectedBoss(bool makeFollower, bool makeBodyguard, bool allowOverlordUnsafe)
     {
+        if (g_selectedBossPreset == static_cast<int>(BossPreset::Castamir))
+            return ConvertTargetToCastamir(makeFollower, makeBodyguard, allowOverlordUnsafe);
+        if (g_selectedBossPreset == static_cast<int>(BossPreset::Idril))
+            return ConvertTargetToIdril(makeFollower, makeBodyguard, allowOverlordUnsafe);
+        if (g_selectedBossPreset == static_cast<int>(BossPreset::Baranor))
+            return ConvertTargetToBaranor(makeFollower, makeBodyguard, allowOverlordUnsafe);
+        if (g_selectedBossPreset == static_cast<int>(BossPreset::Annatar))
+            return ConvertTargetToAnnatar(makeFollower, makeBodyguard, allowOverlordUnsafe);
+        if (g_selectedBossPreset == static_cast<int>(BossPreset::SauronWar))
+            return ConvertTargetToSauronWar(makeFollower, makeBodyguard, allowOverlordUnsafe);
         if (g_selectedBossPreset == static_cast<int>(BossPreset::Hammerhand))
             return ConvertTargetToHelm(makeFollower, makeBodyguard, allowOverlordUnsafe);
         if (g_selectedBossPreset == static_cast<int>(BossPreset::Suladan))
@@ -9225,17 +11785,27 @@ namespace Mod
             return false;
         }
 
-        const Address preferredChar = (g_selectedBossPreset == static_cast<int>(BossPreset::Hammerhand))
-            ? g_tgRecords.charHelm
-            : ((g_selectedBossPreset == static_cast<int>(BossPreset::Suladan))
-                ? g_tgRecords.charSuladan
-                : ((g_selectedBossPreset == static_cast<int>(BossPreset::NazgulSisters))
-                    ? g_tgRecords.charTwin1
-                    : ((g_selectedBossPreset == static_cast<int>(BossPreset::Isildur))
-                        ? g_tgRecords.charIsildur
-                        : ((g_selectedBossPreset == static_cast<int>(BossPreset::WitchKing))
-                            ? g_tgRecords.charWitchKing
-                            : g_tgRecords.charBalrog))));
+        const Address preferredChar = (g_selectedBossPreset == static_cast<int>(BossPreset::Castamir))
+            ? g_tgRecords.charCastamir
+            : ((g_selectedBossPreset == static_cast<int>(BossPreset::Idril))
+            ? g_tgRecords.charIdril
+            : ((g_selectedBossPreset == static_cast<int>(BossPreset::Baranor))
+            ? g_tgRecords.charBaranor
+            : ((g_selectedBossPreset == static_cast<int>(BossPreset::Annatar))
+                ? g_tgRecords.charAnnatar
+            : ((g_selectedBossPreset == static_cast<int>(BossPreset::SauronWar))
+                ? g_tgRecords.charSauronWar
+                : ((g_selectedBossPreset == static_cast<int>(BossPreset::Hammerhand))
+                    ? g_tgRecords.charHelm
+                    : ((g_selectedBossPreset == static_cast<int>(BossPreset::Suladan))
+                        ? g_tgRecords.charSuladan
+                        : ((g_selectedBossPreset == static_cast<int>(BossPreset::NazgulSisters))
+                            ? g_tgRecords.charTwin1
+                            : ((g_selectedBossPreset == static_cast<int>(BossPreset::Isildur))
+                                ? g_tgRecords.charIsildur
+                                : ((g_selectedBossPreset == static_cast<int>(BossPreset::WitchKing))
+                                    ? g_tgRecords.charWitchKing
+                                    : g_tgRecords.charBalrog)))))))));
         Address fm = FindActiveBossBodyguardFm(preferredChar);
         if (!fm)
         {
@@ -9285,7 +11855,7 @@ namespace Mod
             !Read(subMgr + 0x30, spawnQueue) || !spawnQueue)
         {
             g_lastAction = "SpawnQueue (GameClientShell+0x778+0x30) is currently unavailable.";
-            CF_LOG_VERBOSE(
+            ModLoader::LogAPI::GetSingleton()->Log(
                 "Captain Forms: DirectSummon falhou shell=0x%llx sub=0x%llx queue=0x%llx",
                 static_cast<unsigned long long>(clientShell),
                 static_cast<unsigned long long>(subMgr),
